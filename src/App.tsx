@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   auth,
@@ -20,11 +20,16 @@ import {
 import {
   deleteCloudDoc,
   fetchUserProfileFromCloud,
+  loadIndexedDbState,
   loadLocalState,
   persistAttemptToCloud,
   persistClassroomToCloud,
   persistDocumentToCloud,
   persistExamToCloud,
+  persistExtracurricularToCloud,
+  persistJournalToCloud,
+  persistSchoolToCloud,
+  persistSupervisionNoteToCloud,
   saveLocalState,
   saveUserProfileToCloud,
   syncCloudDataForUser,
@@ -36,10 +41,13 @@ import {
   adminDeleteUser,
   adminUpdateUser,
   claimInitialAdminPassword,
+  deleteSchoolsOnServer,
   exchangeFirebaseSession,
   fetchAuthStatus,
+  fetchWorkspaceFromServer,
   loginWithUsernamePassword,
   registerUserAccount,
+  saveWorkspaceToServer,
   updateMyAvatar,
   upsertSchoolOnServer,
 } from './services/authClient';
@@ -49,6 +57,11 @@ import {
   resolveOrCreateSchoolByCode,
   upsertSchoolByNpsn,
 } from './utils/academicLogic';
+import {
+  mergeRecordsById,
+  mergeSchoolsSafely,
+  resolveAuthoritativeGoogleProfile,
+} from './utils/persistenceLogic';
 import {
   getDefaultGradeForEducationLevel,
   getHomeroomSubjectsByFase,
@@ -88,15 +101,12 @@ import {
 import { PrincipalDashboard, type PrincipalTabId } from './components/PrincipalDashboard';
 import { StudentPortal, type StudentTabId } from './components/StudentPortal';
 
-function mergeSchoolLists(existing: School[], incoming?: School[]): School[] {
-  if (!incoming || incoming.length === 0) return existing;
-  const map = new Map<string, School>();
-  for (const s of existing) map.set(s.id, s);
-  for (const s of incoming) {
-    const prev = map.get(s.id);
-    map.set(s.id, prev ? { ...s, logoUrl: prev.logoUrl || s.logoUrl } : s);
-  }
-  return Array.from(map.values());
+function mergeSchoolLists(
+  existing: School[],
+  incoming?: School[],
+  preferIncoming = true
+): School[] {
+  return mergeSchoolsSafely(existing, incoming, { preferIncoming });
 }
 
 function buildStarterClassroomForTeacher(
@@ -211,13 +221,24 @@ function InnerApp() {
     studentClass: string;
   } | null>(null);
 
+  const idbHydratedRef = useRef(false);
+  const pendingGoogleRoleRef = useRef<UserRole>('guru');
+  const schoolsRef = useRef<School[]>(schools);
+
+  useEffect(() => {
+    schoolsRef.current = schools;
+  }, [schools]);
+  const serverSyncReadyRef = useRef(false);
+  const skipNextServerPushRef = useRef(false);
+
   const refreshServerAuthStatus = async () => {
     try {
       const status = await fetchAuthStatus();
       setNeedsAdminSetup(status.needsAdminSetup);
       setPendingCount(status.pendingCount);
       if (status.schools?.length) {
-        setSchools((prev) => mergeSchoolLists(prev, status.schools));
+        // Never let unauthenticated seed defaults overwrite edited local schools
+        setSchools((prev) => mergeSchoolLists(prev, status.schools, false));
       }
     } catch {
       // Server status fallback if offline
@@ -228,7 +249,126 @@ function InnerApp() {
     refreshServerAuthStatus();
   }, []);
 
-  // Persist domain data snapshot cleanly on changes (never stores authToken or passwords)
+  // Hydrate full-capacity IndexedDB snapshot on mount (recovers logos/photos & large datasets safely)
+  useEffect(() => {
+    let active = true;
+    loadIndexedDbState()
+      .then((idbData) => {
+        if (!active || !idbData) return;
+        const normalized = normalizeDatasetSchoolKeys({
+          schools: idbData.schools?.length ? idbData.schools : [],
+          users: idbData.users?.length ? idbData.users : [],
+          classrooms: idbData.classrooms?.length ? idbData.classrooms : [],
+          documents: idbData.documents?.length ? idbData.documents : [],
+          journals: idbData.journals?.length ? idbData.journals : [],
+          exams: idbData.exams?.length ? idbData.exams : [],
+          attempts: idbData.attempts?.length ? idbData.attempts : [],
+          supervisionNotes: idbData.supervisionNotes?.length ? idbData.supervisionNotes : [],
+          extracurriculars: idbData.extracurriculars?.length ? idbData.extracurriculars : [],
+        });
+        if (normalized.schools.length) {
+          setSchools((prev) => mergeSchoolsSafely(prev, normalized.schools, { preferIncoming: true }));
+        }
+        if (normalized.classrooms.length) {
+          setClassrooms((prev) => mergeRecordsById(prev, normalized.classrooms, { preferRemote: true }));
+        }
+        if (normalized.documents.length) {
+          setDocuments((prev) => mergeRecordsById(prev, normalized.documents, { preferRemote: true }));
+        }
+        if (normalized.journals.length) {
+          setJournals((prev) => mergeRecordsById(prev, normalized.journals, { preferRemote: true }));
+        }
+        if (normalized.exams.length) {
+          setExams((prev) => mergeRecordsById(prev, normalized.exams, { preferRemote: true }));
+        }
+        if (normalized.attempts.length) {
+          setAttempts((prev) => mergeRecordsById(prev, normalized.attempts, { preferRemote: true }));
+        }
+        if (normalized.supervisionNotes.length) {
+          setSupervisionNotes((prev) =>
+            mergeRecordsById(prev, normalized.supervisionNotes, { preferRemote: true })
+          );
+        }
+        if (normalized.extracurriculars.length) {
+          setExtracurriculars((prev) =>
+            mergeRecordsById(prev, normalized.extracurriculars, { preferRemote: true })
+          );
+        }
+      })
+      .finally(() => {
+        idbHydratedRef.current = true;
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Load durable server-persisted workspace whenever an authenticated session starts
+  useEffect(() => {
+    if (!authToken) {
+      serverSyncReadyRef.current = false;
+      return;
+    }
+    let cancelled = false;
+    fetchWorkspaceFromServer(authToken)
+      .then((ws) => {
+        if (cancelled) return;
+        skipNextServerPushRef.current = true;
+        if (ws.schools?.length) {
+          setSchools((prev) => mergeSchoolsSafely(prev, ws.schools, { preferIncoming: true }));
+        }
+        if (Array.isArray(ws.classrooms) && ws.classrooms.length > 0) {
+          setClassrooms((prev) =>
+            mergeRecordsById(prev, ws.classrooms as Classroom[], { preferRemote: true })
+          );
+        }
+        if (Array.isArray(ws.documents) && ws.documents.length > 0) {
+          setDocuments((prev) =>
+            mergeRecordsById(prev, ws.documents as AdminDocument[], { preferRemote: true })
+          );
+        }
+        if (Array.isArray(ws.journals) && ws.journals.length > 0) {
+          setJournals((prev) =>
+            mergeRecordsById(prev, ws.journals as TeachingJournal[], { preferRemote: true })
+          );
+        }
+        if (Array.isArray(ws.exams) && ws.exams.length > 0) {
+          setExams((prev) =>
+            mergeRecordsById(prev, ws.exams as ExamPackage[], { preferRemote: true })
+          );
+        }
+        if (Array.isArray(ws.attempts) && ws.attempts.length > 0) {
+          setAttempts((prev) =>
+            mergeRecordsById(prev, ws.attempts as CbtAttempt[], { preferRemote: true })
+          );
+        }
+        if (Array.isArray(ws.supervisionNotes) && ws.supervisionNotes.length > 0) {
+          setSupervisionNotes((prev) =>
+            mergeRecordsById(prev, ws.supervisionNotes as SupervisionNote[], { preferRemote: true })
+          );
+        }
+        if (Array.isArray(ws.extracurriculars) && ws.extracurriculars.length > 0) {
+          setExtracurriculars((prev) =>
+            mergeRecordsById(prev, ws.extracurriculars as ExtracurricularProgram[], {
+              preferRemote: true,
+            })
+          );
+        }
+      })
+      .catch((err) => {
+        console.warn('Server workspace hydrate skipped:', err);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          serverSyncReadyRef.current = true;
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken]);
+
+  // Persist domain data snapshot cleanly to IndexedDB + localStorage on changes (never stores authToken or passwords)
   useEffect(() => {
     saveLocalState({
       schools,
@@ -253,15 +393,66 @@ function InnerApp() {
     extracurriculars,
   ]);
 
+  // Debounced durable server workspace backup for authenticated sessions (survives server restarts & browser cache clears)
+  useEffect(() => {
+    if (!authToken || !currentUser || !serverSyncReadyRef.current) return;
+    if (skipNextServerPushRef.current) {
+      skipNextServerPushRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const isAdminUser = currentUser.role === 'admin';
+      const sid = currentUser.schoolId;
+      saveWorkspaceToServer(authToken, {
+        classrooms: isAdminUser ? classrooms : classrooms.filter((c) => c.schoolId === sid),
+        documents: isAdminUser ? documents : documents.filter((d) => d.ownerId === currentUser.uid),
+        journals: isAdminUser ? journals : journals.filter((j) => j.ownerId === currentUser.uid),
+        exams: isAdminUser ? exams : exams.filter((e) => e.ownerId === currentUser.uid),
+        attempts: isAdminUser
+          ? attempts
+          : currentUser.role === 'siswa'
+            ? attempts.filter((a) => a.studentUid === currentUser.uid)
+            : attempts.filter((a) => a.schoolId === sid),
+        supervisionNotes: isAdminUser
+          ? supervisionNotes
+          : supervisionNotes.filter((n) => n.schoolId === sid),
+        extracurriculars: isAdminUser
+          ? extracurriculars
+          : extracurriculars.filter((p) => p.schoolId === sid),
+      }).catch((err) => {
+        console.warn('Server workspace autosave warning:', err);
+      });
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [
+    authToken,
+    currentUser,
+    classrooms,
+    documents,
+    journals,
+    exams,
+    attempts,
+    supervisionNotes,
+    extracurriculars,
+  ]);
+
   // Ensure every teacher who logs in has an isolated personal classroom owned strictly by ownerId === uid
-  const ensurePersonalClassroom = (profile: UserProfile) => {
+  const ensurePersonalClassroom = (
+    profile: UserProfile,
+    schoolPool?: School[],
+    remoteClassrooms?: Classroom[]
+  ) => {
     if (profile.role !== 'guru') return;
     setClassrooms((prev) => {
-      if (prev.some((c) => c.ownerId === profile.uid)) {
-        return prev;
+      const combined = remoteClassrooms?.length
+        ? mergeRecordsById(prev, remoteClassrooms, { preferRemote: true })
+        : prev;
+      if (combined.some((c) => c.ownerId === profile.uid)) {
+        return combined;
       }
-      const sch = schools.find((s) => s.id === profile.schoolId) || schools[0] || SEED_SCHOOLS[0];
-      return [buildStarterClassroomForTeacher(profile, sch, prev), ...prev];
+      const list = schoolPool?.length ? schoolPool : schoolsRef.current;
+      const sch = list.find((s) => s.id === profile.schoolId) || list[0] || SEED_SCHOOLS[0];
+      return [buildStarterClassroomForTeacher(profile, sch, combined), ...combined];
     });
   };
 
@@ -270,58 +461,126 @@ function InnerApp() {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) return;
       try {
-        let profile: UserProfile | null = null;
+        // 1. Always read permanent Firestore cloud profile FIRST so non-admin users from any school
+        //    never lose their saved role/schoolId/teacherType after a server restart or Vercel deploy.
+        let cloudProfile: UserProfile | null = null;
+        try {
+          cloudProfile = await fetchUserProfileFromCloud(fbUser.uid);
+        } catch (cloudProfileErr) {
+          console.warn('Firestore profile lookup warning:', cloudProfileErr);
+        }
+
+        const preferredRole = pendingGoogleRoleRef.current;
+        const safeHintRole: UserRole =
+          preferredRole === 'kepala_sekolah' || preferredRole === 'siswa' || preferredRole === 'guru'
+            ? preferredRole
+            : 'guru';
+
+        // 2. Exchange Firebase ID token for optional backend session, hinting cloudProfile if present
+        let serverProfile: UserProfile | null = null;
+        let syncedSchools = schoolsRef.current;
         try {
           const idToken = await fbUser.getIdToken();
-          const serverSession = await exchangeFirebaseSession(idToken);
+          const serverSession = await exchangeFirebaseSession(
+            idToken,
+            cloudProfile
+              ? {
+                  role: cloudProfile.role,
+                  schoolId: cloudProfile.schoolId,
+                  schoolName: cloudProfile.schoolName,
+                  teacherType: cloudProfile.teacherType,
+                  displayName: cloudProfile.displayName,
+                  nipOrNisn: cloudProfile.nipOrNisn,
+                  subject: cloudProfile.subject,
+                }
+              : { role: safeHintRole }
+          );
           setAuthToken(serverSession.token);
-          profile = serverSession.user;
+          serverProfile = serverSession.user;
           if (serverSession.users?.length) {
             setUsers(serverSession.users);
             setPendingCount(serverSession.users.filter((u) => u.status === 'pending').length);
           }
           if (serverSession.schools?.length) {
-            setSchools((prev) => mergeSchoolLists(prev, serverSession.schools));
+            syncedSchools = mergeSchoolLists(syncedSchools, serverSession.schools);
+            setSchools(syncedSchools);
           }
         } catch (sessionErr) {
           console.warn('Server Firebase session exchange fallback:', sessionErr);
         }
 
-        if (!profile) {
-          profile = await fetchUserProfileFromCloud(fbUser.uid);
-        }
-        if (!profile) {
-          const isBootAdmin =
-            fbUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
-          const defaultSchool = schools[0] || SEED_SCHOOLS[0];
-          const usernameBase =
-            (fbUser.email?.split('@')[0] || 'guru').replace(/[^a-zA-Z0-9._-]/g, '').toLowerCase() ||
-            `user_${fbUser.uid.slice(0, 6)}`;
-          profile = {
+        // 3. Resolve authoritative profile (Firestore cloudProfile > serverProfile > fresh identity)
+        const defaultSchool = syncedSchools[0] || SEED_SCHOOLS[0];
+        const { profile, shouldPersistToCloud } = resolveAuthoritativeGoogleProfile({
+          fbUser: {
             uid: fbUser.uid,
-            username: usernameBase,
-            displayName: fbUser.displayName || usernameBase,
-            email: fbUser.email || '',
-            role: isBootAdmin ? 'admin' : 'guru',
-            schoolId: isBootAdmin ? 'ALL' : defaultSchool.id,
-            schoolName: isBootAdmin ? '' : defaultSchool.name,
-            nipOrNisn: '-',
-            subject: isBootAdmin ? 'Administrator Sistem' : 'Guru Mata Pelajaran',
-            status: 'active',
-            isDemo: false,
-          };
+            email: fbUser.email,
+            displayName: fbUser.displayName,
+            photoURL: fbUser.photoURL,
+          },
+          cloudProfile,
+          serverProfile,
+          preferredRole: safeHintRole,
+          defaultSchool,
+          bootstrappedAdminEmail: BOOTSTRAPPED_ADMIN_EMAIL,
+        });
+
+        // 4. Guarantee `users/{uid}` exists in Firestore BEFORE school-scoped queries run
+        //    so Firestore rules (`getUserDoc`, `isSchoolEducator`, `isSchoolPrincipal`) succeed immediately.
+        if (shouldPersistToCloud) {
           await saveUserProfileToCloud(profile);
         }
+
         setCurrentUser(profile);
-        ensurePersonalClassroom(profile);
+        setTeacherTab(profile.teacherType === 'guru_eskul' ? 'eskul' : 'overview');
         setUsers((prev) =>
-          prev.some((u) => u.uid === profile!.uid) ? prev : [profile!, ...prev]
+          prev.some((u) => u.uid === profile.uid)
+            ? prev.map((u) => (u.uid === profile.uid ? profile : u))
+            : [profile, ...prev]
         );
+
+        // 5. Pull all permanent Firestore data owned by this user or shared within their school NPSN
         const cloudData = await syncCloudDataForUser(profile);
-        if (cloudData.schools?.length) setSchools((prev) => mergeSchoolLists(prev, cloudData.schools));
-        if (cloudData.classrooms?.length) setClassrooms(cloudData.classrooms);
-        if (cloudData.documents?.length) setDocuments(cloudData.documents);
-        if (cloudData.exams?.length) setExams(cloudData.exams);
+        if (cloudData.schools?.length) {
+          syncedSchools = mergeSchoolLists(syncedSchools, cloudData.schools, true);
+          setSchools(syncedSchools);
+        }
+        if (cloudData.classrooms?.length) {
+          setClassrooms((prev) =>
+            mergeRecordsById(prev, cloudData.classrooms, { preferRemote: true })
+          );
+        }
+        // Only create a starter classroom if neither local nor Firestore has a classroom for this teacher
+        ensurePersonalClassroom(profile, syncedSchools, cloudData.classrooms);
+
+        if (cloudData.documents?.length) {
+          setDocuments((prev) =>
+            mergeRecordsById(prev, cloudData.documents, { preferRemote: true })
+          );
+        }
+        if (cloudData.journals?.length) {
+          setJournals((prev) =>
+            mergeRecordsById(prev, cloudData.journals, { preferRemote: true })
+          );
+        }
+        if (cloudData.exams?.length) {
+          setExams((prev) => mergeRecordsById(prev, cloudData.exams, { preferRemote: true }));
+        }
+        if (cloudData.attempts?.length) {
+          setAttempts((prev) =>
+            mergeRecordsById(prev, cloudData.attempts, { preferRemote: true })
+          );
+        }
+        if (cloudData.extracurriculars?.length) {
+          setExtracurriculars((prev) =>
+            mergeRecordsById(prev, cloudData.extracurriculars, { preferRemote: true })
+          );
+        }
+        if (cloudData.supervisionNotes?.length) {
+          setSupervisionNotes((prev) =>
+            mergeRecordsById(prev, cloudData.supervisionNotes, { preferRemote: true })
+          );
+        }
         if (cloudData.users?.length && profile.role !== 'admin') setUsers(cloudData.users);
       } catch (err) {
         console.error('Auth profile sync warning:', err);
@@ -392,10 +651,13 @@ function InnerApp() {
     }
   };
 
-  const handleGoogleLogin = async () => {
+  const handleGoogleLogin = async (preferredRole?: UserRole) => {
     setAuthError('');
     setAuthErrorActualRole(null);
     setAuthSuccess('');
+    if (preferredRole) {
+      pendingGoogleRoleRef.current = preferredRole;
+    }
     setGoogleLoading(true);
     try {
       await signInWithGoogle();
@@ -571,6 +833,12 @@ function InnerApp() {
       const remaining = prev.filter((s) => !idSet.has(s.id));
       return remaining.length > 0 ? remaining : prev;
     });
+    if (authToken) {
+      deleteSchoolsOnServer(authToken, ids).catch(console.error);
+    }
+    ids.forEach((id) => {
+      deleteCloudDoc('schools', id, currentUser?.isDemo).catch(console.error);
+    });
   };
 
   const handleUpdateGrabbedItem = (
@@ -625,6 +893,21 @@ function InnerApp() {
     if (examIds.size) setExams((prev) => prev.filter((e) => !examIds.has(e.id)));
     if (journalIds.size) setJournals((prev) => prev.filter((j) => !journalIds.has(j.id)));
     if (attemptIds.size) setAttempts((prev) => prev.filter((a) => !attemptIds.has(a.id)));
+
+    if (authToken) {
+      saveWorkspaceToServer(authToken, {
+        deletedClassroomIds: Array.from(clsIds),
+        deletedDocumentIds: Array.from(docIds),
+        deletedExamIds: Array.from(examIds),
+        deletedJournalIds: Array.from(journalIds),
+        deletedAttemptIds: Array.from(attemptIds),
+      }).catch(console.error);
+    }
+    clsIds.forEach((id) => deleteCloudDoc('classrooms', id, currentUser?.isDemo).catch(console.error));
+    docIds.forEach((id) => deleteCloudDoc('documents', id, currentUser?.isDemo).catch(console.error));
+    examIds.forEach((id) => deleteCloudDoc('exams', id, currentUser?.isDemo).catch(console.error));
+    journalIds.forEach((id) => deleteCloudDoc('journals', id, currentUser?.isDemo).catch(console.error));
+    attemptIds.forEach((id) => deleteCloudDoc('cbtAttempts', id, currentUser?.isDemo).catch(console.error));
   };
 
   const handleUpdateAvatar = (avatarUrl: string) => {
@@ -773,6 +1056,9 @@ function InnerApp() {
 
   const handleDeleteExam = (examId: string) => {
     setExams((prev) => prev.filter((e) => e.id !== examId));
+    if (authToken) {
+      saveWorkspaceToServer(authToken, { deletedExamIds: [examId] }).catch(console.error);
+    }
     deleteCloudDoc('exams', examId, currentUser?.isDemo).catch(console.error);
   };
 
@@ -801,7 +1087,67 @@ function InnerApp() {
       currentUser.schoolId !== 'ALL' &&
       (currentUser.schoolId === oldSchoolId || currentUser.schoolId === newSchoolId)
     ) {
-      setCurrentUser({ ...currentUser, schoolId: newSchoolId, schoolName: nextSchoolName });
+      const nextUser: UserProfile = {
+        ...currentUser,
+        schoolId: newSchoolId,
+        schoolName: nextSchoolName,
+      };
+      setCurrentUser(nextUser);
+
+      // Persist updated schoolId to Firestore user profile & re-sync school data for Google-authenticated users
+      if (auth.currentUser && !nextUser.isDemo) {
+        const activeUid = auth.currentUser.uid;
+        void (async () => {
+          try {
+            await saveUserProfileToCloud(nextUser);
+            if (oldSchoolId !== newSchoolId) {
+              // Re-persist this user's own cloud records with the new NPSN schoolId
+              for (const cls of nextBundle.classrooms) {
+                if (cls.ownerId === activeUid && cls.schoolId === newSchoolId) {
+                  await persistClassroomToCloud(cls, false);
+                }
+              }
+              for (const d of nextBundle.documents) {
+                if (d.ownerId === activeUid && d.schoolId === newSchoolId) {
+                  await persistDocumentToCloud(d, false);
+                }
+              }
+              for (const j of nextBundle.journals) {
+                if (j.ownerId === activeUid && j.schoolId === newSchoolId) {
+                  await persistJournalToCloud(j, false);
+                }
+              }
+              for (const ex of nextBundle.exams) {
+                if (ex.ownerId === activeUid && ex.schoolId === newSchoolId) {
+                  await persistExamToCloud(ex, false);
+                }
+              }
+              for (const esk of nextBundle.extracurriculars) {
+                if (esk.coachUid === activeUid && esk.schoolId === newSchoolId) {
+                  await persistExtracurricularToCloud(esk, false);
+                }
+              }
+              // Pull any existing cloud records already uploaded by colleagues at this NPSN school
+              const synced = await syncCloudDataForUser(nextUser);
+              if (synced.schools?.length) {
+                setSchools((prev) => mergeSchoolLists(prev, synced.schools, true));
+              }
+              if (synced.classrooms?.length) {
+                setClassrooms((prev) =>
+                  mergeRecordsById(prev, synced.classrooms, { preferRemote: true })
+                );
+              }
+              if (synced.extracurriculars?.length) {
+                setExtracurriculars((prev) =>
+                  mergeRecordsById(prev, synced.extracurriculars, { preferRemote: true })
+                );
+              }
+            }
+          } catch (err) {
+            console.warn('Cloud school rekey sync warning:', err);
+          }
+        })();
+      }
     }
   };
 
@@ -827,6 +1173,7 @@ function InnerApp() {
         targetSchoolId: res.oldSchoolId,
       }).catch(console.error);
     }
+    persistSchoolToCloud(res.updatedSchool, currentUser?.isDemo).catch(console.error);
   };
 
   const handleUpdateSchoolByNpsn = (targetSchoolId: string, patch: Partial<School>) => {
@@ -852,6 +1199,7 @@ function InnerApp() {
         targetSchoolId: res.oldSchoolId,
       }).catch(console.error);
     }
+    persistSchoolToCloud(res.updatedSchool, currentUser?.isDemo).catch(console.error);
   };
 
   const handleUpdateSchoolHeader = (patch: Partial<School>) => {
@@ -868,10 +1216,17 @@ function InnerApp() {
       }
       return [program, ...prev];
     });
+    persistExtracurricularToCloud(program, currentUser?.isDemo).catch(console.error);
   };
 
   const handleDeleteExtracurricular = (programId: string) => {
     setExtracurriculars((prev) => prev.filter((p) => p.id !== programId));
+    if (authToken) {
+      saveWorkspaceToServer(authToken, { deletedExtracurricularIds: [programId] }).catch(
+        console.error
+      );
+    }
+    deleteCloudDoc('extracurriculars', programId, currentUser?.isDemo).catch(console.error);
   };
 
   // Unauthenticated view
@@ -1154,7 +1509,7 @@ function InnerApp() {
             supervisionNotes={schoolSupervisionNotes}
             onNavigateTab={setPrincipalTab}
             onUpdateAvatar={handleUpdateAvatar}
-            onSaveSupervisionNote={(note) =>
+            onSaveSupervisionNote={(note) => {
               setSupervisionNotes((prev) => {
                 const idx = prev.findIndex((n) => n.id === note.id);
                 if (idx >= 0) {
@@ -1163,8 +1518,9 @@ function InnerApp() {
                   return copy;
                 }
                 return [note, ...prev];
-              })
-            }
+              });
+              persistSupervisionNoteToCloud(note, currentUser?.isDemo).catch(console.error);
+            }}
             onUpdateSchoolHeader={handleUpdateSchoolHeader}
           />
         )}
@@ -1227,7 +1583,10 @@ function InnerApp() {
               onUpdateAvatar={handleUpdateAvatar}
               onUpdateClassroom={handleUpdateClassroom}
               onSaveDocument={handleSaveDocument}
-              onAddJournal={(j) => setJournals((prev) => [j, ...prev])}
+              onAddJournal={(j) => {
+                setJournals((prev) => [j, ...prev]);
+                persistJournalToCloud(j, currentUser?.isDemo).catch(console.error);
+              }}
               onUpdateSchoolHeader={handleUpdateSchoolHeader}
               onSaveExtracurricular={handleSaveExtracurricular}
               onDeleteExtracurricular={handleDeleteExtracurricular}

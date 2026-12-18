@@ -42,11 +42,22 @@ export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
   return requestJson<AuthStatusResponse>('/api/auth/status');
 }
 
-export async function exchangeFirebaseSession(idToken: string): Promise<AuthLoginResponse> {
+export async function exchangeFirebaseSession(
+  idToken: string,
+  profileHint?: {
+    role?: UserRole;
+    schoolId?: string;
+    schoolName?: string;
+    teacherType?: TeacherAssignmentType;
+    displayName?: string;
+    nipOrNisn?: string;
+    subject?: string;
+  }
+): Promise<AuthLoginResponse> {
   return requestJson<AuthLoginResponse>('/api/auth/firebase-session', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ idToken }),
+    body: JSON.stringify({ idToken, profileHint }),
   });
 }
 
@@ -212,3 +223,55 @@ export async function upsertSchoolOnServer(
     }
   );
 }
+
+export async function deleteSchoolsOnServer(
+  token: string,
+  ids: string[]
+): Promise<{ ok: boolean; schools: School[] }> {
+  return requestJson<{ ok: boolean; schools: School[] }>('/api/schools/delete', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ ids }),
+  });
+}
+
+export interface WorkspaceSyncPayload {
+  schools?: School[];
+  classrooms?: unknown[];
+  documents?: unknown[];
+  journals?: unknown[];
+  exams?: unknown[];
+  attempts?: unknown[];
+  supervisionNotes?: unknown[];
+  extracurriculars?: unknown[];
+  deletedClassroomIds?: string[];
+  deletedDocumentIds?: string[];
+  deletedJournalIds?: string[];
+  deletedExamIds?: string[];
+  deletedAttemptIds?: string[];
+  deletedExtracurricularIds?: string[];
+}
+
+export async function fetchWorkspaceFromServer(token: string): Promise<WorkspaceSyncPayload> {
+  return requestJson<WorkspaceSyncPayload>('/api/workspace/sync', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
+export async function saveWorkspaceToServer(
+  token: string,
+  payload: WorkspaceSyncPayload
+): Promise<{ ok: boolean; savedAt: string }> {
+  return requestJson<{ ok: boolean; savedAt: string }>('/api/workspace/sync', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+}
+

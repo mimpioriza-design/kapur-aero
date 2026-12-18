@@ -12,30 +12,35 @@
     },
     "School": {
       "title": "School",
-      "description": "Multi-school tenant profile with official Kop Surat metadata and NPSN.",
+      "description": "Multi-school tenant profile keyed by NPSN with official Kop Surat metadata and education level.",
       "type": "object",
       "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
         "name": { "type": "string", "minLength": 3, "maxLength": 140 },
         "npsn": { "type": "string", "minLength": 5, "maxLength": 20 },
         "schoolCode": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "educationLevel": { "type": "string", "enum": ["SD", "SMP", "SMA", "SMK"] },
         "regencyHeader": { "type": "string", "maxLength": 180 },
         "address": { "type": "string", "maxLength": 250 },
         "principalName": { "type": "string", "maxLength": 120 },
         "principalNip": { "type": "string", "maxLength": 40 },
         "academicYear": { "type": "string", "maxLength": 20 },
         "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "activeGradingPeriod": { "type": "string", "enum": ["UTS_GANJIL", "UAS_GANJIL", "UTS_GENAP", "UAS_GENAP"] },
+        "gradingDeadline": { "type": "string", "maxLength": 40 },
         "status": { "type": "string", "enum": ["active", "inactive"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["name", "npsn", "schoolCode", "status", "createdAt", "updatedAt"]
+      "required": ["name", "npsn", "schoolCode", "regencyHeader", "address", "principalName", "principalNip", "academicYear", "semester", "status", "createdAt", "updatedAt"]
     },
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authenticated user profile storing role and assigned school.",
+      "description": "Authenticated user profile storing role, assignment type, and assigned school.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 40 },
         "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
         "email": { "type": "string", "format": "email", "maxLength": 160 },
         "role": { "type": "string", "enum": ["admin", "kepala_sekolah", "guru", "siswa"] },
@@ -43,15 +48,16 @@
         "schoolName": { "type": "string", "maxLength": 140 },
         "nipOrNisn": { "type": "string", "maxLength": 40 },
         "subject": { "type": "string", "maxLength": 80 },
-        "status": { "type": "string", "enum": ["active", "pending"] },
+        "teacherType": { "type": "string", "enum": ["guru_kelas", "guru_mapel", "guru_eskul"] },
+        "status": { "type": "string", "enum": ["active", "pending", "inactive"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "displayName", "email", "role", "schoolId", "schoolName", "status", "createdAt", "updatedAt"]
+      "required": ["uid", "displayName", "email", "role", "schoolId", "schoolName", "nipOrNisn", "subject", "status", "createdAt", "updatedAt"]
     },
     "Classroom": {
       "title": "Classroom",
-      "description": "Teacher class workspace storing CP, TP, Promes 16-week grid, rombel list, and student scores.",
+      "description": "Teacher class workspace storing CP, TP, Promes 16-week grid, rombel list, student scores, attendance log, and grade submissions.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "maxLength": 128 },
@@ -62,13 +68,18 @@
         "rombelList": { "type": "array" },
         "activeRombel": { "type": "string", "maxLength": 30 },
         "subject": { "type": "string", "maxLength": 80 },
+        "teacherType": { "type": "string", "enum": ["guru_kelas", "guru_mapel", "guru_eskul"] },
+        "subjects": { "type": "array" },
+        "subjectWorkspaces": { "type": "object" },
         "academicYear": { "type": "string", "maxLength": 20 },
         "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
         "kktp": { "type": "number" },
-        "cpText": { "type": "string", "maxLength": 2500 },
+        "cpText": { "type": "string", "maxLength": 4000 },
         "tpList": { "type": "array" },
         "promesGrid": { "type": "object" },
         "students": { "type": "array" },
+        "attendanceLog": { "type": "object" },
+        "gradeSubmissions": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -85,12 +96,34 @@
         "docType": { "type": "string", "enum": ["atp", "prota", "promes", "silabus", "modul_ajar", "lkpd", "deskripsi_rapor"] },
         "title": { "type": "string", "maxLength": 180 },
         "tpCode": { "type": "string", "maxLength": 20 },
-        "content": { "type": "string", "maxLength": 20000 },
+        "content": { "type": "string", "maxLength": 25000 },
         "status": { "type": "string", "enum": ["ready", "draft"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "schoolId", "classroomId", "docType", "title", "tpCode", "content", "status", "createdAt", "updatedAt"]
+    },
+    "TeachingJournal": {
+      "title": "TeachingJournal",
+      "description": "Daily classroom teaching journal linked to a teacher and school.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "schoolId": { "type": "string", "maxLength": 80 },
+        "classroomId": { "type": "string", "maxLength": 80 },
+        "rombel": { "type": "string", "maxLength": 30 },
+        "date": { "type": "string", "maxLength": 20 },
+        "topic": { "type": "string", "maxLength": 200 },
+        "activity": { "type": "string", "maxLength": 1000 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "hadirCount": { "type": "number" },
+        "izinCount": { "type": "number" },
+        "sakitCount": { "type": "number" },
+        "alpaCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "schoolId", "classroomId", "rombel", "date", "topic", "activity", "notes", "hadirCount", "izinCount", "sakitCount", "alpaCount", "createdAt", "updatedAt"]
     },
     "ExamPackage": {
       "title": "ExamPackage",
@@ -103,7 +136,7 @@
         "schoolName": { "type": "string", "maxLength": 140 },
         "classroomId": { "type": "string", "maxLength": 80 },
         "title": { "type": "string", "maxLength": 180 },
-        "examType": { "type": "string", "enum": ["Soal Harian & Kuis", "Asesmen Sumatif", "STS", "SAS"] },
+        "examType": { "type": "string", "enum": ["PR (Pekerjaan Rumah)", "Ulangan Harian", "Soal Harian & Kuis", "Asesmen Sumatif", "STS", "SAS"] },
         "subject": { "type": "string", "maxLength": 80 },
         "gradeLevel": { "type": "string", "maxLength": 20 },
         "cbtCode": { "type": "string", "maxLength": 20 },
@@ -137,6 +170,48 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["studentUid", "studentName", "studentClass", "examId", "examTitle", "examOwnerId", "schoolId", "cbtCode", "answers", "score", "correctCount", "totalQuestions", "status", "createdAt"]
+    },
+    "ExtracurricularProgram": {
+      "title": "ExtracurricularProgram",
+      "description": "School extracurricular program storing curriculum, members, grades, attendance log, and finalized grade submissions.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "schoolId": { "type": "string", "maxLength": 80 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["Kepramukaan", "Olahraga", "Seni & Budaya", "Keagamaan", "Sains & Teknologi", "Kesehatan & Sosial", "Bahasa & Literasi"] },
+        "coachUid": { "type": "string", "maxLength": 128 },
+        "coachName": { "type": "string", "maxLength": 120 },
+        "coachNip": { "type": "string", "maxLength": 40 },
+        "schedule": { "type": "string", "maxLength": 120 },
+        "location": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "targetGrades": { "type": "array" },
+        "curriculum": { "type": "object" },
+        "attendanceLog": { "type": "object" },
+        "members": { "type": "array" },
+        "gradeSubmissions": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "schoolId", "name", "category", "coachUid", "coachName", "schedule", "location", "description", "members", "createdAt", "updatedAt"]
+    },
+    "SupervisionNote": {
+      "title": "SupervisionNote",
+      "description": "Principal supervision evaluation notes for teachers.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "schoolId": { "type": "string", "maxLength": 80 },
+        "teacherUid": { "type": "string", "maxLength": 128 },
+        "teacherName": { "type": "string", "maxLength": 120 },
+        "reviewerName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Disetujui", "Perlu Revisi", "Menunggu"] },
+        "note": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "schoolId", "teacherUid", "teacherName", "reviewerName", "status", "note", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -146,7 +221,7 @@
     },
     "/schools/{schoolId}": {
       "schema": { "$ref": "#/entities/School" },
-      "description": "Multi-school directory with NPSN and Kop Surat headers."
+      "description": "Multi-school directory with NPSN, education level, and Kop Surat headers."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
@@ -154,11 +229,15 @@
     },
     "/classrooms/{classroomId}": {
       "schema": { "$ref": "#/entities/Classroom" },
-      "description": "Teacher classroom data, CP/TP, Promes grid, and gradebook."
+      "description": "Teacher classroom data, CP/TP, Promes grid, gradebook, attendance log, and grade submissions."
     },
     "/documents/{docId}": {
       "schema": { "$ref": "#/entities/AdminDocument" },
       "description": "Generated and edited teacher administration documents."
+    },
+    "/journals/{journalId}": {
+      "schema": { "$ref": "#/entities/TeachingJournal" },
+      "description": "Teacher daily teaching journals."
     },
     "/exams/{examId}": {
       "schema": { "$ref": "#/entities/ExamPackage" },
@@ -167,6 +246,14 @@
     "/cbtAttempts/{attemptId}": {
       "schema": { "$ref": "#/entities/CbtAttempt" },
       "description": "Terminal student CBT exam submissions."
+    },
+    "/extracurriculars/{programId}": {
+      "schema": { "$ref": "#/entities/ExtracurricularProgram" },
+      "description": "Extracurricular programs, members, assessments, and finalized grade submissions."
+    },
+    "/supervisionNotes/{noteId}": {
+      "schema": { "$ref": "#/entities/SupervisionNote" },
+      "description": "Principal supervision notes for school teachers."
     }
   }
 }

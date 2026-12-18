@@ -38,19 +38,47 @@ service cloud.firestore {
       );
     }
 
+    // Request-constant tenant lookup (billed once per request, enforces strict NPSN schoolId isolation)
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isSameSchool(schoolId) {
+      return isVerifiedUser()
+        && schoolId is string && schoolId.size() >= 1 && schoolId.size() <= 80
+        && userDocExists()
+        && getUserDoc().schoolId == schoolId;
+    }
+
+    function isSchoolEducator(schoolId) {
+      return isSameSchool(schoolId) && getUserDoc().role in ['guru', 'kepala_sekolah'];
+    }
+
+    function isSchoolPrincipal(schoolId) {
+      return isSameSchool(schoolId) && getUserDoc().role == 'kepala_sekolah';
+    }
+
     // Validation Blueprints (Anti-Update-Gap & Validation Synchronicity)
     function isValidSchool(data) {
       return data.keys().hasAll(['name', 'npsn', 'schoolCode', 'regencyHeader', 'address', 'principalName', 'principalNip', 'academicYear', 'semester', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['name', 'npsn', 'schoolCode', 'regencyHeader', 'address', 'principalName', 'principalNip', 'academicYear', 'semester', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'npsn', 'schoolCode', 'educationLevel', 'regencyHeader', 'address', 'principalName', 'principalNip', 'academicYear', 'semester', 'activeGradingPeriod', 'gradingDeadline', 'status', 'createdAt', 'updatedAt'])
+        && (!('ownerId' in data) || (data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128))
         && data.name is string && data.name.size() >= 3 && data.name.size() <= 140
         && data.npsn is string && data.npsn.size() >= 5 && data.npsn.size() <= 20
         && data.schoolCode is string && data.schoolCode.size() >= 4 && data.schoolCode.size() <= 24
+        && (!('educationLevel' in data) || data.educationLevel in ['SD', 'SMP', 'SMA', 'SMK'])
         && data.regencyHeader is string && data.regencyHeader.size() <= 180
         && data.address is string && data.address.size() <= 250
         && data.principalName is string && data.principalName.size() <= 120
         && data.principalNip is string && data.principalNip.size() <= 40
         && data.academicYear is string && data.academicYear.size() <= 20
         && data.semester in ['Ganjil', 'Genap']
+        && (!('activeGradingPeriod' in data) || data.activeGradingPeriod in ['UTS_GANJIL', 'UAS_GANJIL', 'UTS_GENAP', 'UAS_GENAP'])
+        && (!('gradingDeadline' in data) || (data.gradingDeadline is string && data.gradingDeadline.size() <= 40))
         && data.status in ['active', 'inactive']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -58,8 +86,9 @@ service cloud.firestore {
 
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'schoolId', 'schoolName', 'nipOrNisn', 'subject', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'schoolId', 'schoolName', 'nipOrNisn', 'subject', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'displayName', 'email', 'role', 'schoolId', 'schoolName', 'nipOrNisn', 'subject', 'teacherType', 'status', 'createdAt', 'updatedAt'])
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && (!('username' in data) || (data.username is string && data.username.size() <= 40))
         && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && data.role in ['admin', 'kepala_sekolah', 'guru', 'siswa']
@@ -67,30 +96,38 @@ service cloud.firestore {
         && data.schoolName is string && data.schoolName.size() <= 140
         && data.nipOrNisn is string && data.nipOrNisn.size() <= 40
         && data.subject is string && data.subject.size() <= 80
-        && data.status in ['active', 'pending']
+        && (!('teacherType' in data) || data.teacherType in ['guru_kelas', 'guru_mapel', 'guru_eskul'])
+        && data.status in ['active', 'pending', 'inactive']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidClassroom(data) {
       return data.keys().hasAll(['ownerId', 'schoolId', 'schoolName', 'gradeLevel', 'fase', 'rombelList', 'activeRombel', 'subject', 'academicYear', 'semester', 'kktp', 'cpText', 'tpList', 'promesGrid', 'students', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'schoolId', 'schoolName', 'gradeLevel', 'fase', 'rombelList', 'activeRombel', 'subject', 'academicYear', 'semester', 'kktp', 'cpText', 'tpList', 'promesGrid', 'students', 'createdAt', 'updatedAt'])
-        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.keys().hasOnly(['ownerId', 'schoolId', 'schoolName', 'gradeLevel', 'fase', 'rombelList', 'activeRombel', 'subject', 'teacherType', 'subjects', 'subjectWorkspaces', 'academicYear', 'semester', 'kktp', 'cpText', 'tpList', 'promesGrid', 'students', 'attendanceLog', 'gradeSubmissions', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
         && data.schoolId is string && data.schoolId.size() <= 80
         && data.schoolName is string && data.schoolName.size() <= 140
         && data.gradeLevel is string && data.gradeLevel.size() <= 20
         && data.fase is string && data.fase.size() <= 30
-        && data.rombelList is list && data.rombelList.size() <= 12
+        && data.rombelList is list && data.rombelList.size() <= 24
         && (data.rombelList.size() == 0 || data.rombelList[0] is string)
         && data.activeRombel is string && data.activeRombel.size() <= 30
         && data.subject is string && data.subject.size() <= 80
+        && (!('teacherType' in data) || data.teacherType in ['guru_kelas', 'guru_mapel', 'guru_eskul'])
+        && (!('subjects' in data) || (data.subjects is list && data.subjects.size() <= 20 && (data.subjects.size() == 0 || data.subjects[0] is string)))
+        && (!('subjectWorkspaces' in data) || data.subjectWorkspaces is map)
         && data.academicYear is string && data.academicYear.size() <= 20
         && data.semester in ['Ganjil', 'Genap']
         && data.kktp is number && data.kktp >= 0 && data.kktp <= 100
-        && data.cpText is string && data.cpText.size() <= 2500
-        && data.tpList is list && data.tpList.size() <= 20
+        && data.cpText is string && data.cpText.size() <= 4000
+        && data.tpList is list && data.tpList.size() <= 30
+        && (data.tpList.size() == 0 || data.tpList[0] is map)
         && data.promesGrid is map
-        && data.students is list && data.students.size() <= 60
+        && data.students is list && data.students.size() <= 200
+        && (data.students.size() == 0 || data.students[0] is map)
+        && (!('attendanceLog' in data) || data.attendanceLog is map)
+        && (!('gradeSubmissions' in data) || data.gradeSubmissions is map)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -98,14 +135,33 @@ service cloud.firestore {
     function isValidAdminDocument(data) {
       return data.keys().hasAll(['ownerId', 'schoolId', 'classroomId', 'docType', 'title', 'tpCode', 'content', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'schoolId', 'classroomId', 'docType', 'title', 'tpCode', 'content', 'status', 'createdAt', 'updatedAt'])
-        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
         && data.schoolId is string && data.schoolId.size() <= 80
         && data.classroomId is string && data.classroomId.size() <= 80
         && data.docType in ['atp', 'prota', 'promes', 'silabus', 'modul_ajar', 'lkpd', 'deskripsi_rapor']
         && data.title is string && data.title.size() <= 180
         && data.tpCode is string && data.tpCode.size() <= 20
-        && data.content is string && data.content.size() <= 20000
+        && data.content is string && data.content.size() <= 25000
         && data.status in ['ready', 'draft']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeachingJournal(data) {
+      return data.keys().hasAll(['ownerId', 'schoolId', 'classroomId', 'rombel', 'date', 'topic', 'activity', 'notes', 'hadirCount', 'izinCount', 'sakitCount', 'alpaCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'schoolId', 'classroomId', 'rombel', 'date', 'topic', 'activity', 'notes', 'hadirCount', 'izinCount', 'sakitCount', 'alpaCount', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.schoolId is string && data.schoolId.size() <= 80
+        && data.classroomId is string && data.classroomId.size() <= 80
+        && data.rombel is string && data.rombel.size() <= 30
+        && data.date is string && data.date.size() <= 20
+        && data.topic is string && data.topic.size() <= 200
+        && data.activity is string && data.activity.size() <= 1000
+        && data.notes is string && data.notes.size() <= 1000
+        && data.hadirCount is number && data.hadirCount >= 0 && data.hadirCount <= 500
+        && data.izinCount is number && data.izinCount >= 0 && data.izinCount <= 500
+        && data.sakitCount is number && data.sakitCount >= 0 && data.sakitCount <= 500
+        && data.alpaCount is number && data.alpaCount >= 0 && data.alpaCount <= 500
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -113,13 +169,13 @@ service cloud.firestore {
     function isValidExamPackage(data) {
       return data.keys().hasAll(['ownerId', 'ownerName', 'schoolId', 'schoolName', 'classroomId', 'title', 'examType', 'subject', 'gradeLevel', 'cbtCode', 'durationMinutes', 'isPublishedCbt', 'shuffleQuestions', 'questions', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'ownerName', 'schoolId', 'schoolName', 'classroomId', 'title', 'examType', 'subject', 'gradeLevel', 'cbtCode', 'durationMinutes', 'isPublishedCbt', 'shuffleQuestions', 'questions', 'createdAt', 'updatedAt'])
-        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
         && data.ownerName is string && data.ownerName.size() <= 120
         && data.schoolId is string && data.schoolId.size() <= 80
         && data.schoolName is string && data.schoolName.size() <= 140
         && data.classroomId is string && data.classroomId.size() <= 80
         && data.title is string && data.title.size() <= 180
-        && data.examType in ['Soal Harian & Kuis', 'Asesmen Sumatif', 'STS', 'SAS']
+        && data.examType in ['PR (Pekerjaan Rumah)', 'Ulangan Harian', 'Soal Harian & Kuis', 'Asesmen Sumatif', 'STS', 'SAS']
         && data.subject is string && data.subject.size() <= 80
         && data.gradeLevel is string && data.gradeLevel.size() <= 20
         && data.cbtCode is string && data.cbtCode.size() <= 20
@@ -127,6 +183,7 @@ service cloud.firestore {
         && data.isPublishedCbt is bool
         && data.shuffleQuestions is bool
         && data.questions is list && data.questions.size() <= 40
+        && (data.questions.size() == 0 || data.questions[0] is map)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -134,7 +191,7 @@ service cloud.firestore {
     function isValidCbtAttempt(data) {
       return data.keys().hasAll(['studentUid', 'studentName', 'studentClass', 'examId', 'examTitle', 'examOwnerId', 'schoolId', 'cbtCode', 'answers', 'score', 'correctCount', 'totalQuestions', 'status', 'createdAt'])
         && data.keys().hasOnly(['studentUid', 'studentName', 'studentClass', 'examId', 'examTitle', 'examOwnerId', 'schoolId', 'cbtCode', 'answers', 'score', 'correctCount', 'totalQuestions', 'status', 'createdAt'])
-        && data.studentUid is string && data.studentUid.size() <= 128
+        && data.studentUid is string && data.studentUid.size() >= 1 && data.studentUid.size() <= 128
         && data.studentName is string && data.studentName.size() <= 120
         && data.studentClass is string && data.studentClass.size() <= 30
         && data.examId is string && data.examId.size() <= 80
@@ -150,6 +207,43 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidExtracurricular(data) {
+      return data.keys().hasAll(['ownerId', 'schoolId', 'name', 'category', 'coachUid', 'coachName', 'schedule', 'location', 'description', 'members', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'schoolId', 'name', 'category', 'coachUid', 'coachName', 'coachNip', 'schedule', 'location', 'description', 'targetGrades', 'curriculum', 'attendanceLog', 'members', 'gradeSubmissions', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.schoolId is string && data.schoolId.size() <= 80
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.category in ['Kepramukaan', 'Olahraga', 'Seni & Budaya', 'Keagamaan', 'Sains & Teknologi', 'Kesehatan & Sosial', 'Bahasa & Literasi']
+        && data.coachUid is string && data.coachUid.size() <= 128
+        && data.coachName is string && data.coachName.size() <= 120
+        && (!('coachNip' in data) || (data.coachNip is string && data.coachNip.size() <= 40))
+        && data.schedule is string && data.schedule.size() <= 120
+        && data.location is string && data.location.size() <= 120
+        && data.description is string && data.description.size() <= 1000
+        && (!('targetGrades' in data) || (data.targetGrades is list && data.targetGrades.size() <= 12 && (data.targetGrades.size() == 0 || data.targetGrades[0] is string)))
+        && (!('curriculum' in data) || data.curriculum is map)
+        && (!('attendanceLog' in data) || data.attendanceLog is map)
+        && data.members is list && data.members.size() <= 200
+        && (data.members.size() == 0 || data.members[0] is map)
+        && (!('gradeSubmissions' in data) || data.gradeSubmissions is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupervisionNote(data) {
+      return data.keys().hasAll(['ownerId', 'schoolId', 'teacherUid', 'teacherName', 'reviewerName', 'status', 'note', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'schoolId', 'teacherUid', 'teacherName', 'reviewerName', 'status', 'note', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.schoolId is string && data.schoolId.size() <= 80
+        && data.teacherUid is string && data.teacherUid.size() <= 128
+        && data.teacherName is string && data.teacherName.size() <= 120
+        && data.reviewerName is string && data.reviewerName.size() <= 120
+        && data.status in ['Disetujui', 'Perlu Revisi', 'Menunggu']
+        && data.note is string && data.note.size() <= 2000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // 1. Admins registry
     match /admins/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -157,22 +251,30 @@ service cloud.firestore {
       allow create, update, delete: if isValidId(userId) && isAdmin();
     }
 
-    // 2. Multi-School directory
+    // 2. Multi-School directory (any verified school educator can register a new NPSN school or edit their own school's Kop Surat)
     match /schools/{schoolId} {
-      allow get: if isVerifiedUser() && isValidId(schoolId) && (isAdmin() || existing().status == 'active');
+      allow get: if isVerifiedUser() && isValidId(schoolId) && (isAdmin() || existing().status == 'active' || isSameSchool(schoolId));
       allow list: if isVerifiedUser() && (isAdmin() || existing().status == 'active');
       allow create: if isVerifiedUser() && isValidId(schoolId) && isValidSchool(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && isAdmin();
+        && (
+          isAdmin() ||
+          ('ownerId' in incoming() && incoming().ownerId == request.auth.uid)
+        );
       allow update: if isVerifiedUser() && isValidId(schoolId) && isValidSchool(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && isAdmin();
+        && (
+          isAdmin() ||
+          ((isSchoolEducator(schoolId) || ('ownerId' in existing() && existing().ownerId == request.auth.uid))
+            && (!('ownerId' in existing()) || incoming().ownerId == existing().ownerId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'npsn', 'schoolCode', 'educationLevel', 'regencyHeader', 'address', 'principalName', 'principalNip', 'academicYear', 'semester', 'activeGradingPeriod', 'gradingDeadline', 'status', 'updatedAt']))
+        );
       allow delete: if isValidId(schoolId) && isAdmin();
     }
 
-    // 3. Users (PII isolated strictly to owner or admin; no self-role escalation)
+    // 3. Users (PII isolated strictly to owner or admin; zero self-escalation to admin)
     match /users/{userId} {
       allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
@@ -181,7 +283,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (isOwner(userId) && incoming().uid == request.auth.uid && incoming().role in ['guru', 'siswa'] && incoming().status == 'active')
+          (isOwner(userId) && incoming().uid == request.auth.uid && incoming().role in ['kepala_sekolah', 'guru', 'siswa'] && incoming().status == 'active')
         );
       allow update: if isVerifiedUser() && isValidId(userId) && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
@@ -190,17 +292,25 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (isOwner(userId) && incoming().role == existing().role && incoming().status == existing().status
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'schoolId', 'schoolName', 'nipOrNisn', 'subject', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'schoolId', 'schoolName', 'nipOrNisn', 'subject', 'teacherType', 'updatedAt']))
         );
       allow delete: if isValidId(userId) && isAdmin();
     }
 
-    // 4. Classrooms
+    // 4. Classrooms (owner write; same-school educators can read for Master Data Siswa & Leger Nilai sync)
     match /classrooms/{classroomId} {
-      allow get: if isVerifiedUser() && isValidId(classroomId) && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isVerifiedUser() && isValidId(classroomId) && (
+        existing().ownerId == request.auth.uid ||
+        isSchoolEducator(existing().schoolId) ||
+        isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        existing().ownerId == request.auth.uid ||
+        isSchoolEducator(existing().schoolId) ||
+        isAdmin()
+      );
       allow create: if isVerifiedUser() && isValidId(classroomId) && isValidClassroom(incoming())
-        && incoming().ownerId == request.auth.uid
+        && (incoming().ownerId == request.auth.uid || isAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() && isValidId(classroomId) && isValidClassroom(incoming())
@@ -210,17 +320,25 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (existing().ownerId == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['schoolId', 'schoolName', 'gradeLevel', 'fase', 'rombelList', 'activeRombel', 'subject', 'academicYear', 'semester', 'kktp', 'cpText', 'tpList', 'promesGrid', 'students', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['schoolId', 'schoolName', 'gradeLevel', 'fase', 'rombelList', 'activeRombel', 'subject', 'teacherType', 'subjects', 'subjectWorkspaces', 'academicYear', 'semester', 'kktp', 'cpText', 'tpList', 'promesGrid', 'students', 'attendanceLog', 'gradeSubmissions', 'updatedAt']))
         );
       allow delete: if isVerifiedUser() && isValidId(classroomId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
-    // 5. Administration Documents
+    // 5. Administration Documents (owner + same-school Principal read for Supervisi)
     match /documents/{docId} {
-      allow get: if isVerifiedUser() && isValidId(docId) && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isVerifiedUser() && isValidId(docId) && (
+        existing().ownerId == request.auth.uid ||
+        isSchoolPrincipal(existing().schoolId) ||
+        isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        existing().ownerId == request.auth.uid ||
+        isSchoolPrincipal(existing().schoolId) ||
+        isAdmin()
+      );
       allow create: if isVerifiedUser() && isValidId(docId) && isValidAdminDocument(incoming())
-        && incoming().ownerId == request.auth.uid
+        && (incoming().ownerId == request.auth.uid || isAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() && isValidId(docId) && isValidAdminDocument(incoming())
@@ -235,12 +353,50 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(docId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
-    // 6. Exam Packages (Published CBT readable by verified students/teachers; writable only by owner/admin)
+    // 6. Teaching Journals (owner + same-school Principal read)
+    match /journals/{journalId} {
+      allow get: if isVerifiedUser() && isValidId(journalId) && (
+        existing().ownerId == request.auth.uid ||
+        isSchoolPrincipal(existing().schoolId) ||
+        isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        existing().ownerId == request.auth.uid ||
+        isSchoolPrincipal(existing().schoolId) ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(journalId) && isValidTeachingJournal(incoming())
+        && (incoming().ownerId == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(journalId) && isValidTeachingJournal(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['rombel', 'date', 'topic', 'activity', 'notes', 'hadirCount', 'izinCount', 'sakitCount', 'alpaCount', 'updatedAt']))
+        );
+      allow delete: if isVerifiedUser() && isValidId(journalId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 7. Exam Packages (Published CBT readable by verified students/teachers; same-school Principal can inspect; writable only by owner/admin)
     match /exams/{examId} {
-      allow get: if isVerifiedUser() && isValidId(examId) && (existing().ownerId == request.auth.uid || existing().isPublishedCbt == true || isAdmin());
-      allow list: if isVerifiedUser() && (existing().ownerId == request.auth.uid || existing().isPublishedCbt == true || isAdmin());
+      allow get: if isVerifiedUser() && isValidId(examId) && (
+        existing().ownerId == request.auth.uid ||
+        existing().isPublishedCbt == true ||
+        isSchoolPrincipal(existing().schoolId) ||
+        isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        existing().ownerId == request.auth.uid ||
+        existing().isPublishedCbt == true ||
+        isSchoolPrincipal(existing().schoolId) ||
+        isAdmin()
+      );
       allow create: if isVerifiedUser() && isValidId(examId) && isValidExamPackage(incoming())
-        && incoming().ownerId == request.auth.uid
+        && (incoming().ownerId == request.auth.uid || isAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() && isValidId(examId) && isValidExamPackage(incoming())
@@ -255,10 +411,20 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(examId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
-    // 7. CBT Attempts (Terminal state locked once submitted)
+    // 8. CBT Attempts (Terminal state locked once submitted; readable by student, exam owner, same-school Principal, or Admin)
     match /cbtAttempts/{attemptId} {
-      allow get: if isVerifiedUser() && isValidId(attemptId) && (existing().studentUid == request.auth.uid || existing().examOwnerId == request.auth.uid || isAdmin());
-      allow list: if isVerifiedUser() && (existing().studentUid == request.auth.uid || existing().examOwnerId == request.auth.uid || isAdmin());
+      allow get: if isVerifiedUser() && isValidId(attemptId) && (
+        existing().studentUid == request.auth.uid ||
+        existing().examOwnerId == request.auth.uid ||
+        isSchoolPrincipal(existing().schoolId) ||
+        isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        existing().studentUid == request.auth.uid ||
+        existing().examOwnerId == request.auth.uid ||
+        isSchoolPrincipal(existing().schoolId) ||
+        isAdmin()
+      );
       allow create: if isVerifiedUser() && isValidId(attemptId) && isValidCbtAttempt(incoming())
         && incoming().studentUid == request.auth.uid
         && incoming().createdAt == request.time;
@@ -266,6 +432,66 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && isAdmin();
       allow delete: if isValidId(attemptId) && isAdmin();
+    }
+
+    // 9. Extracurricular Programs (owner/coach write; same-school educators can read for Leger Nilai & Principal Dashboard)
+    match /extracurriculars/{programId} {
+      allow get: if isVerifiedUser() && isValidId(programId) && (
+        existing().ownerId == request.auth.uid ||
+        existing().coachUid == request.auth.uid ||
+        isSchoolEducator(existing().schoolId) ||
+        isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        existing().ownerId == request.auth.uid ||
+        existing().coachUid == request.auth.uid ||
+        isSchoolEducator(existing().schoolId) ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(programId) && isValidExtracurricular(incoming())
+        && (incoming().ownerId == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(programId) && isValidExtracurricular(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          ((existing().ownerId == request.auth.uid || existing().coachUid == request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'coachUid', 'coachName', 'coachNip', 'schedule', 'location', 'description', 'targetGrades', 'curriculum', 'attendanceLog', 'members', 'gradeSubmissions', 'updatedAt']))
+        );
+      allow delete: if isVerifiedUser() && isValidId(programId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 10. Supervision Notes (Principal/owner write; teacher & same-school educators read)
+    match /supervisionNotes/{noteId} {
+      allow get: if isVerifiedUser() && isValidId(noteId) && (
+        existing().ownerId == request.auth.uid ||
+        existing().teacherUid == request.auth.uid ||
+        isSchoolEducator(existing().schoolId) ||
+        isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        existing().ownerId == request.auth.uid ||
+        existing().teacherUid == request.auth.uid ||
+        isSchoolEducator(existing().schoolId) ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(noteId) && isValidSupervisionNote(incoming())
+        && (incoming().ownerId == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(noteId) && isValidSupervisionNote(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['teacherName', 'reviewerName', 'status', 'note', 'updatedAt']))
+        );
+      allow delete: if isVerifiedUser() && isValidId(noteId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
   }
 }

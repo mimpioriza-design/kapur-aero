@@ -1,0 +1,262 @@
+import type { School, UserProfile, UserRole } from '../types';
+
+/**
+ * Merges two entity arrays keyed by `id` without wiping out unsynced local records.
+ * When `preferRemote` is true, matching IDs take the remote item while preserving
+ * local-only items; when false, local edits win for matching IDs.
+ */
+export function mergeRecordsById<T extends { id: string }>(
+  local: T[],
+  remote?: T[],
+  options: { preferRemote?: boolean } = {}
+): T[] {
+  if (!remote || remote.length === 0) return local;
+  const preferRemote = options.preferRemote ?? true;
+  const map = new Map<string, T>();
+
+  if (preferRemote) {
+    for (const item of local) {
+      if (item?.id) map.set(item.id, item);
+    }
+    for (const item of remote) {
+      if (item?.id) map.set(item.id, item);
+    }
+  } else {
+    for (const item of remote) {
+      if (item?.id) map.set(item.id, item);
+    }
+    for (const item of local) {
+      if (item?.id) map.set(item.id, item);
+    }
+  }
+
+  return Array.from(map.values());
+}
+
+/**
+ * Safely merges school lists without clobbering local edits or uploaded Kop Surat logos
+ * with stale default seed records from unauthenticated status checks.
+ */
+export function mergeSchoolsSafely(
+  localSchools: School[],
+  incomingSchools?: School[],
+  options: { preferIncoming?: boolean } = {}
+): School[] {
+  if (!incomingSchools || incomingSchools.length === 0) return localSchools;
+  const preferIncoming = options.preferIncoming ?? false;
+  const map = new Map<string, School>();
+
+  for (const s of localSchools) {
+    if (s?.id) map.set(s.id, s);
+  }
+
+  for (const incoming of incomingSchools) {
+    if (!incoming?.id) continue;
+    const prev = map.get(incoming.id);
+    if (!prev) {
+      map.set(incoming.id, incoming);
+      continue;
+    }
+
+    if (preferIncoming) {
+      map.set(incoming.id, {
+        ...prev,
+        ...incoming,
+        logoUrl: incoming.logoUrl || prev.logoUrl,
+        educationLevel: incoming.educationLevel || prev.educationLevel,
+        activeGradingPeriod: incoming.activeGradingPeriod || prev.activeGradingPeriod,
+        gradingDeadline: incoming.gradingDeadline || prev.gradingDeadline,
+      });
+    } else {
+      // Keep local edited fields, filling in any missing metadata from incoming
+      map.set(incoming.id, {
+        ...incoming,
+        ...prev,
+        logoUrl: prev.logoUrl || incoming.logoUrl,
+        educationLevel: prev.educationLevel || incoming.educationLevel,
+        activeGradingPeriod: prev.activeGradingPeriod || incoming.activeGradingPeriod,
+        gradingDeadline: prev.gradingDeadline || incoming.gradingDeadline,
+      });
+    }
+  }
+
+  return Array.from(map.values());
+}
+
+/**
+ * Recursively strips `undefined` properties so Firestore setDoc/updateDoc calls
+ * never reject optional fields.
+ */
+export function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    // Preserve special SDK objects (like FieldValue / Timestamp) untouched
+    if (proto !== Object.prototype && proto !== null) {
+      return value;
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+/**
+ * Produces a lightweight copy of a serializable snapshot with heavy base64 data URLs
+ * (> 16 KB) stripped so localStorage fallback never silently fails on the 5 MB browser cap.
+ */
+export function stripHeavyBase64ForLocalStorage<T>(value: T, maxDataUrlLen = 16000): T {
+  if (typeof value === 'string') {
+    if (value.startsWith('data:image/') && value.length > maxDataUrlLen) {
+      return '' as unknown as T;
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => stripHeavyBase64ForLocalStorage(item, maxDataUrlLen)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = stripHeavyBase64ForLocalStorage(v, maxDataUrlLen);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+export interface GoogleAccountIdentity {
+  uid: string;
+  email?: string | null;
+  displayName?: string | null;
+  photoURL?: string | null;
+}
+
+/**
+ * Resolves the authoritative profile when a user signs in with Google (Firebase Auth).
+ * Priority for non-admin users:
+ *   1. Existing Firestore `users/{uid}` document (`cloudProfile`) — survives server restarts & Vercel deploys.
+ *   2. Server session profile (`serverProfile`) — only when `cloudProfile` is not yet stored in Firestore.
+ *   3. Fresh profile constructed from Google identity + selected non-admin role.
+ * Never allows non-bootstrapped accounts to escalate to `admin`.
+ */
+export function resolveAuthoritativeGoogleProfile(params: {
+  fbUser: GoogleAccountIdentity;
+  cloudProfile: UserProfile | null;
+  serverProfile: UserProfile | null;
+  preferredRole?: UserRole;
+  defaultSchool: School;
+  bootstrappedAdminEmail: string;
+}): { profile: UserProfile; shouldPersistToCloud: boolean } {
+  const { fbUser, cloudProfile, serverProfile, preferredRole, defaultSchool, bootstrappedAdminEmail } =
+    params;
+  const emailLower = (fbUser.email || '').trim().toLowerCase();
+  const isBootAdmin =
+    Boolean(emailLower) && emailLower === bootstrappedAdminEmail.trim().toLowerCase();
+
+  const safePreferredRole: UserRole =
+    preferredRole === 'kepala_sekolah' || preferredRole === 'siswa' || preferredRole === 'guru'
+      ? preferredRole
+      : 'guru';
+
+  const usernameFallback =
+    (fbUser.email?.split('@')[0] || 'guru').replace(/[^a-zA-Z0-9._-]/g, '').toLowerCase() ||
+    `user_${fbUser.uid.slice(0, 6)}`;
+
+  if (isBootAdmin) {
+    const base = cloudProfile || serverProfile;
+    const profile: UserProfile = {
+      uid: fbUser.uid,
+      username: base?.username || usernameFallback,
+      displayName: base?.displayName || fbUser.displayName || usernameFallback,
+      email: fbUser.email || base?.email || '',
+      role: 'admin',
+      schoolId: 'ALL',
+      schoolName: '',
+      nipOrNisn: base?.nipOrNisn || '-',
+      subject: base?.subject || 'Administrator Sistem',
+      status: 'active',
+      avatarUrl: base?.avatarUrl || fbUser.photoURL || undefined,
+      isDemo: false,
+    };
+    const shouldPersistToCloud =
+      !cloudProfile || cloudProfile.role !== 'admin' || cloudProfile.schoolId !== 'ALL';
+    return { profile, shouldPersistToCloud };
+  }
+
+  // Non-admin user: Firestore cloudProfile ALWAYS wins over transient server defaults
+  if (cloudProfile) {
+    const safeRole: UserRole =
+      cloudProfile.role === 'kepala_sekolah' ||
+      cloudProfile.role === 'siswa' ||
+      cloudProfile.role === 'guru'
+        ? cloudProfile.role
+        : safePreferredRole;
+    const resolvedSchoolId =
+      cloudProfile.schoolId && cloudProfile.schoolId !== 'ALL'
+        ? cloudProfile.schoolId
+        : serverProfile?.schoolId && serverProfile.schoolId !== 'ALL'
+          ? serverProfile.schoolId
+          : defaultSchool.id;
+    const resolvedSchoolName =
+      cloudProfile.schoolName || serverProfile?.schoolName || defaultSchool.name;
+    const profile: UserProfile = {
+      ...cloudProfile,
+      uid: fbUser.uid,
+      email: fbUser.email || cloudProfile.email || '',
+      displayName: cloudProfile.displayName || fbUser.displayName || usernameFallback,
+      username: cloudProfile.username || usernameFallback,
+      role: safeRole,
+      schoolId: resolvedSchoolId,
+      schoolName: resolvedSchoolName,
+      status: cloudProfile.status === 'inactive' ? 'inactive' : 'active',
+      avatarUrl: cloudProfile.avatarUrl || serverProfile?.avatarUrl || fbUser.photoURL || undefined,
+      isDemo: false,
+    };
+    const shouldPersistToCloud =
+      cloudProfile.role === 'admin' || cloudProfile.schoolId === 'ALL' || !cloudProfile.schoolId;
+    return { profile, shouldPersistToCloud };
+  }
+
+  // No cloudProfile yet — initialize from serverProfile (if matched) or fresh identity, and persist to Firestore
+  const source = serverProfile;
+  const rawRole = source?.role;
+  const safeRole: UserRole =
+    rawRole === 'kepala_sekolah' || rawRole === 'siswa' || rawRole === 'guru'
+      ? rawRole
+      : safePreferredRole;
+  const resolvedSchoolId =
+    source?.schoolId && source.schoolId !== 'ALL' ? source.schoolId : defaultSchool.id;
+  const resolvedSchoolName = source?.schoolName || defaultSchool.name;
+  const defaultSubject =
+    safeRole === 'kepala_sekolah'
+      ? 'Kepala Sekolah'
+      : safeRole === 'siswa'
+        ? 'Peserta Didik'
+        : 'Guru Mata Pelajaran';
+
+  const profile: UserProfile = {
+    uid: fbUser.uid,
+    username: source?.username || usernameFallback,
+    displayName: source?.displayName || fbUser.displayName || usernameFallback,
+    email: fbUser.email || source?.email || '',
+    role: safeRole,
+    schoolId: resolvedSchoolId,
+    schoolName: resolvedSchoolName,
+    nipOrNisn: source?.nipOrNisn || '-',
+    subject: source?.subject || defaultSubject,
+    teacherType: source?.teacherType,
+    status: 'active',
+    avatarUrl: source?.avatarUrl || fbUser.photoURL || undefined,
+    isDemo: false,
+  };
+
+  return { profile, shouldPersistToCloud: true };
+}

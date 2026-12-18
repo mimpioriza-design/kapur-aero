@@ -1866,11 +1866,201 @@ test('gradeSubmission finalizes, locks, reopens, and tracks pending Guru Mapel &
   assert.equal(reopenedTracker.pendingCount, 3);
 });
 
+import {
+  mergeRecordsById,
+  mergeSchoolsSafely,
+  stripHeavyBase64ForLocalStorage,
+  stripUndefinedDeep,
+} from './persistenceLogic';
 
+test('persistenceLogic merges records safely, preserves edited schools over seed defaults, strips undefined for Firestore, and compacts oversized base64 images', () => {
+  const localSchools: School[] = [
+    {
+      id: 'sch-npsn-20219901',
+      name: 'SMP Nusantara Edited Custom',
+      npsn: '20219901',
+      schoolCode: 'SMP-202601',
+      educationLevel: 'SMP',
+      regencyHeader: 'DINAS PENDIDIKAN CUSTOM',
+      address: 'Jl. Custom No. 99',
+      principalName: 'Kepsek Custom',
+      principalNip: '1970',
+      logoUrl: 'data:image/png;base64,SHORTLOGO',
+      academicYear: '2026/2027',
+      semester: 'Ganjil',
+      status: 'active',
+    },
+  ];
 
+  const seedDefaults: School[] = [
+    {
+      id: 'sch-npsn-20219901',
+      name: 'SMP Contoh Nusantara 1',
+      npsn: '20219901',
+      schoolCode: 'SMP-202601',
+      regencyHeader: 'DEFAULT',
+      address: 'DEFAULT',
+      principalName: 'DEFAULT',
+      principalNip: '-',
+      academicYear: '2026/2027',
+      semester: 'Ganjil',
+      status: 'active',
+    },
+    {
+      id: 'sch-npsn-20299999',
+      name: 'SDN Baru',
+      npsn: '20299999',
+      schoolCode: '20299999',
+      educationLevel: 'SD',
+      regencyHeader: 'DINAS',
+      address: 'Jl. Baru',
+      principalName: 'Kepala SD',
+      principalNip: '1980',
+      academicYear: '2026/2027',
+      semester: 'Ganjil',
+      status: 'active',
+    },
+  ];
 
+  // Unauthenticated status refresh (preferIncoming: false) MUST NOT overwrite edited local school
+  const safeRefresh = mergeSchoolsSafely(localSchools, seedDefaults, { preferIncoming: false });
+  assert.equal(safeRefresh.length, 2);
+  const preserved = safeRefresh.find((s) => s.id === 'sch-npsn-20219901')!;
+  assert.equal(preserved.name, 'SMP Nusantara Edited Custom');
+  assert.equal(preserved.logoUrl, 'data:image/png;base64,SHORTLOGO');
 
+  // Authenticated remote sync (preferIncoming: true) updates fields while keeping existing logoUrl if remote lacks it
+  const syncedAuth = mergeSchoolsSafely(localSchools, seedDefaults, { preferIncoming: true });
+  const syncedSchool = syncedAuth.find((s) => s.id === 'sch-npsn-20219901')!;
+  assert.equal(syncedSchool.name, 'SMP Contoh Nusantara 1');
+  assert.equal(syncedSchool.logoUrl, 'data:image/png;base64,SHORTLOGO');
 
+  // mergeRecordsById merges remote updates without deleting local-only unsynced records
+  const merged = mergeRecordsById(
+    [
+      { id: 'c1', title: 'Local Old' },
+      { id: 'c-local-only', title: 'Unsynced Draft' },
+    ],
+    [{ id: 'c1', title: 'Remote Updated' }],
+    { preferRemote: true }
+  );
+  assert.equal(merged.length, 2);
+  assert.equal(merged.find((x) => x.id === 'c1')?.title, 'Remote Updated');
+  assert.equal(merged.find((x) => x.id === 'c-local-only')?.title, 'Unsynced Draft');
 
+  // stripUndefinedDeep removes nested undefined properties for Firestore
+  const cleaned = stripUndefinedDeep({
+    a: 1,
+    b: undefined,
+    nested: { c: 'ok', d: undefined },
+    arr: [{ x: 1, y: undefined }],
+  });
+  assert.equal('b' in cleaned, false);
+  assert.equal('d' in cleaned.nested, false);
+  assert.equal('y' in cleaned.arr[0], false);
 
+  // stripHeavyBase64ForLocalStorage removes only >16KB data:image/ URLs while preserving normal data
+  const hugeImg = `data:image/png;base64,${'A'.repeat(20000)}`;
+  const compacted = stripHeavyBase64ForLocalStorage({
+    studentName: 'Budi',
+    smallLogo: 'data:image/png;base64,SMALL',
+    bigPhoto: hugeImg,
+  });
+  assert.equal(compacted.studentName, 'Budi');
+  assert.equal(compacted.smallLogo, 'data:image/png;base64,SMALL');
+  assert.equal(compacted.bigPhoto, '');
+});
+
+import { resolveAuthoritativeGoogleProfile } from './persistenceLogic';
+
+test('resolveAuthoritativeGoogleProfile prioritizes Firestore cloudProfile for non-admin users and prevents admin self-escalation', () => {
+  const defaultSchool: School = {
+    id: 'sch-npsn-20219901',
+    name: 'SMP Contoh Nusantara 1',
+    npsn: '20219901',
+    schoolCode: 'SMP-202601',
+    educationLevel: 'SMP',
+    regencyHeader: 'DINAS',
+    address: 'Jl. Contoh',
+    principalName: 'Kepsek',
+    principalNip: '-',
+    academicYear: '2026/2027',
+    semester: 'Ganjil',
+    status: 'active',
+  };
+
+  // 1. Returning non-admin Principal from SDN Kedung Waringin after server restart (server fell back to default guru/SMP)
+  const returningPrincipal = resolveAuthoritativeGoogleProfile({
+    fbUser: { uid: 'uid-kepsek-1', email: 'kepsek.sdn02@gmail.com', displayName: 'Hj. Rina' },
+    cloudProfile: {
+      uid: 'uid-kepsek-1',
+      username: 'kepsek.sdn02',
+      displayName: 'Hj. Rina, M.Pd.',
+      email: 'kepsek.sdn02@gmail.com',
+      role: 'kepala_sekolah',
+      schoolId: 'sch-npsn-20201699',
+      schoolName: 'SD NEGERI KEDUNG WARINGIN 02',
+      nipOrNisn: '19750101',
+      subject: 'Kepala Sekolah',
+      status: 'active',
+    },
+    serverProfile: {
+      uid: 'uid-kepsek-1',
+      username: 'kepsek.sdn02',
+      displayName: 'Hj. Rina',
+      email: 'kepsek.sdn02@gmail.com',
+      role: 'guru',
+      schoolId: 'sch-npsn-20219901',
+      schoolName: 'SMP Contoh Nusantara 1',
+      nipOrNisn: '-',
+      subject: 'Guru Mata Pelajaran',
+      status: 'active',
+    },
+    preferredRole: 'guru',
+    defaultSchool,
+    bootstrappedAdminEmail: 'mimpioriza@gmail.com',
+  });
+  assert.equal(returningPrincipal.profile.role, 'kepala_sekolah');
+  assert.equal(returningPrincipal.profile.schoolId, 'sch-npsn-20201699');
+  assert.equal(returningPrincipal.profile.schoolName, 'SD NEGERI KEDUNG WARINGIN 02');
+  assert.equal(returningPrincipal.shouldPersistToCloud, false);
+
+  // 2. First-time non-admin user clicking Google Login while Admin chip is selected MUST NOT escalate to admin
+  const firstTimeAttemptAdmin = resolveAuthoritativeGoogleProfile({
+    fbUser: { uid: 'uid-guru-new', email: 'guru.baru@sekolah.sch.id', displayName: 'Pak Andi' },
+    cloudProfile: null,
+    serverProfile: null,
+    preferredRole: 'admin',
+    defaultSchool,
+    bootstrappedAdminEmail: 'mimpioriza@gmail.com',
+  });
+  assert.equal(firstTimeAttemptAdmin.profile.role, 'guru');
+  assert.equal(firstTimeAttemptAdmin.profile.schoolId, 'sch-npsn-20219901');
+  assert.equal(firstTimeAttemptAdmin.shouldPersistToCloud, true);
+
+  // 3. First-time non-admin Principal selecting Kepala Sekolah role persists directly to Firestore
+  const firstTimePrincipal = resolveAuthoritativeGoogleProfile({
+    fbUser: { uid: 'uid-ks-new', email: 'ks.baru@sekolah.sch.id', displayName: 'Ibu Dewi' },
+    cloudProfile: null,
+    serverProfile: null,
+    preferredRole: 'kepala_sekolah',
+    defaultSchool,
+    bootstrappedAdminEmail: 'mimpioriza@gmail.com',
+  });
+  assert.equal(firstTimePrincipal.profile.role, 'kepala_sekolah');
+  assert.equal(firstTimePrincipal.shouldPersistToCloud, true);
+
+  // 4. Bootstrapped Admin email always resolves to admin / ALL
+  const bootAdmin = resolveAuthoritativeGoogleProfile({
+    fbUser: { uid: 'uid-admin', email: 'MIMPIORIZA@gmail.com', displayName: 'Admin Utama' },
+    cloudProfile: null,
+    serverProfile: null,
+    preferredRole: 'guru',
+    defaultSchool,
+    bootstrappedAdminEmail: 'mimpioriza@gmail.com',
+  });
+  assert.equal(bootAdmin.profile.role, 'admin');
+  assert.equal(bootAdmin.profile.schoolId, 'ALL');
+  assert.equal(bootAdmin.shouldPersistToCloud, true);
+});
 

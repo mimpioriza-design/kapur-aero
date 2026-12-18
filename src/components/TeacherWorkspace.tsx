@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   CalendarDays,
@@ -24,6 +24,7 @@ import type {
   AdminDocType,
   AdminDocument,
   Classroom,
+  EducationLevel,
   ExamPackage,
   ExtracurricularProgram,
   GradingPeriodKey,
@@ -34,6 +35,7 @@ import type {
   UserProfile,
 } from '../types';
 import {
+  buildCanonicalSchoolIdFromNpsn,
   buildWordExportHtml,
   calculatePromesStats,
   calculateStudentAverage,
@@ -44,6 +46,7 @@ import {
 } from '../utils/academicLogic';
 import {
   applyGradeAndTeacherMode,
+  EDUCATION_LEVEL_OPTIONS,
   getGradeOptionsByEducationLevel,
   getOfficialCpPreset,
   getWaliKelasSubjectCatalog,
@@ -171,6 +174,19 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
   const [journalTopic, setJournalTopic] = useState(classroom.tpList[0]?.title || '');
   const [journalActivity, setJournalActivity] = useState('Diskusi kelompok, latihan soal 1–5, dan refleksi.');
   const [journalNotes, setJournalNotes] = useState('');
+
+  // School NPSN & identity draft inside Kop Surat (avoids mid-typing rekey)
+  const [schoolNameDraft, setSchoolNameDraft] = useState(school.name);
+  const [schoolNpsnDraft, setSchoolNpsnDraft] = useState(school.npsn || '');
+  const [schoolLevelDraft, setSchoolLevelDraft] = useState<EducationLevel>(
+    school.educationLevel || inferEducationLevelFromName(school.name)
+  );
+
+  useEffect(() => {
+    setSchoolNameDraft(school.name);
+    setSchoolNpsnDraft(school.npsn || '');
+    setSchoolLevelDraft(school.educationLevel || inferEducationLevelFromName(school.name));
+  }, [school.id, school.name, school.npsn, school.educationLevel]);
 
   const classDocs = useMemo(
     () => documents.filter((d) => d.classroomId === classroom.id),
@@ -2429,6 +2445,89 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
               </div>
 
               <div className="space-y-2.5 text-xs no-print">
+                <div className="p-2.5 rounded-lg bg-[#f4faec] border border-[#d6e8bf] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#2d480d]">Identitas Sekolah &amp; ID Key NPSN</span>
+                    <span className="font-mono text-[11px] text-[#3f6212]">
+                      {buildCanonicalSchoolIdFromNpsn(schoolNpsnDraft || school.npsn || school.schoolCode)}
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="kop-school-name" className="block font-semibold text-slate-700">
+                      Nama Satuan Pendidikan
+                    </label>
+                    <input
+                      id="kop-school-name"
+                      type="text"
+                      value={schoolNameDraft}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setSchoolNameDraft(next);
+                        if (/\b(SD|SDN|SDS|MI|SMP|SMPN|MTS|SMA|SMAN|MAN|SMK)\b/i.test(next)) {
+                          setSchoolLevelDraft(inferEducationLevelFromName(next));
+                        }
+                      }}
+                      placeholder="Contoh: SD Negeri 02 Kedung Waringin"
+                      className="vista-input w-full px-3 py-1.5 rounded-md text-xs"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label htmlFor="kop-school-npsn" className="block font-semibold text-slate-700">
+                        NPSN Sekolah
+                      </label>
+                      <input
+                        id="kop-school-npsn"
+                        type="text"
+                        value={schoolNpsnDraft}
+                        onChange={(e) => setSchoolNpsnDraft(e.target.value)}
+                        placeholder="8 digit NPSN"
+                        className="vista-input w-full px-3 py-1.5 rounded-md text-xs font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="kop-school-level" className="block font-semibold text-slate-700">
+                        Jenjang Sekolah
+                      </label>
+                      <select
+                        id="kop-school-level"
+                        value={schoolLevelDraft}
+                        onChange={(e) => setSchoolLevelDraft(e.target.value as EducationLevel)}
+                        className="vista-input w-full px-2.5 py-1.5 rounded-md text-xs font-semibold"
+                      >
+                        {EDUCATION_LEVEL_OPTIONS.map((opt) => (
+                          <option key={opt.level} value={opt.level}>
+                            {opt.shortLabel} ({opt.gradeRangeLabel})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cleanNpsn = schoolNpsnDraft.trim();
+                      const cleanName = schoolNameDraft.trim();
+                      if (cleanNpsn.length < 5) {
+                        notify('Masukkan NPSN minimal 5 karakter sebagai ID Key sekolah.');
+                        return;
+                      }
+                      onUpdateSchoolHeader({
+                        name: cleanName || school.name,
+                        npsn: cleanNpsn,
+                        schoolCode: cleanNpsn,
+                        educationLevel: schoolLevelDraft,
+                      });
+                      notify(
+                        `Sekolah & ID Key NPSN (${buildCanonicalSchoolIdFromNpsn(cleanNpsn)}) diselaraskan dan disimpan.`
+                      );
+                    }}
+                    className="w-full vista-btn-primary py-1.5 px-3 rounded-md text-xs font-semibold cursor-pointer"
+                  >
+                    Simpan &amp; Selaraskan NPSN Sekolah
+                  </button>
+                </div>
+
                 <div className="pb-2 border-b border-[#e5ede7]">
                   <p className="font-semibold text-slate-700 mb-1.5">Logo Kop Surat Sekolah</p>
                   <SchoolLogoUploader

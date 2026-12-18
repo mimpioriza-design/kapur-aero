@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'crypto';
+import fs from 'fs';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -13,10 +14,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-app.use(express.json({ limit: '4mb' }));
+app.use(express.json({ limit: '16mb' }));
 
 const PORT = Number(process.env.PORT) || 3000;
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const DATA_DIR = path.resolve(__dirname, '.kapuraero-data');
+const DATA_FILE = path.join(DATA_DIR, 'store.json');
+let SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const ENV_ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || '').trim();
 
 type UserRole = 'admin' | 'kepala_sekolah' | 'guru' | 'siswa';
@@ -379,14 +382,106 @@ const serverUsers: ServerUserRecord[] = [
 
 let adminClaimed = false;
 
-// If ADMIN_PASSWORD env is configured, initialize primary admin & seeded accounts with it
+interface ServerWorkspaceStore {
+  classrooms: Array<Record<string, unknown>>;
+  documents: Array<Record<string, unknown>>;
+  journals: Array<Record<string, unknown>>;
+  exams: Array<Record<string, unknown>>;
+  attempts: Array<Record<string, unknown>>;
+  supervisionNotes: Array<Record<string, unknown>>;
+  extracurriculars: Array<Record<string, unknown>>;
+}
+
+const serverWorkspace: ServerWorkspaceStore = {
+  classrooms: [],
+  documents: [],
+  journals: [],
+  exams: [],
+  attempts: [],
+  supervisionNotes: [],
+  extracurriculars: [],
+};
+
+interface PersistedServerStore {
+  version: number;
+  adminClaimed: boolean;
+  sessionSecret?: string;
+  schools: ServerSchoolRecord[];
+  users: ServerUserRecord[];
+  workspace: ServerWorkspaceStore;
+  savedAt: string;
+}
+
+function loadServerStoreFromDisk(): void {
+  try {
+    if (!fs.existsSync(DATA_FILE)) return;
+    const raw = fs.readFileSync(DATA_FILE, 'utf8');
+    if (!raw.trim()) return;
+    const parsed = JSON.parse(raw) as Partial<PersistedServerStore>;
+    if (typeof parsed.adminClaimed === 'boolean') {
+      adminClaimed = parsed.adminClaimed;
+    }
+    if (!process.env.SESSION_SECRET && typeof parsed.sessionSecret === 'string' && parsed.sessionSecret.length >= 32) {
+      SESSION_SECRET = parsed.sessionSecret;
+    }
+    if (Array.isArray(parsed.schools) && parsed.schools.length > 0) {
+      serverSchools.splice(0, serverSchools.length, ...parsed.schools);
+    }
+    if (Array.isArray(parsed.users) && parsed.users.length > 0) {
+      serverUsers.splice(0, serverUsers.length, ...parsed.users);
+    }
+    if (parsed.workspace && typeof parsed.workspace === 'object') {
+      const ws = parsed.workspace;
+      if (Array.isArray(ws.classrooms)) serverWorkspace.classrooms = ws.classrooms;
+      if (Array.isArray(ws.documents)) serverWorkspace.documents = ws.documents;
+      if (Array.isArray(ws.journals)) serverWorkspace.journals = ws.journals;
+      if (Array.isArray(ws.exams)) serverWorkspace.exams = ws.exams;
+      if (Array.isArray(ws.attempts)) serverWorkspace.attempts = ws.attempts;
+      if (Array.isArray(ws.supervisionNotes)) serverWorkspace.supervisionNotes = ws.supervisionNotes;
+      if (Array.isArray(ws.extracurriculars)) serverWorkspace.extracurriculars = ws.extracurriculars;
+    }
+  } catch (err) {
+    console.warn('Could not load persisted server store (using initial defaults):', err);
+  }
+}
+
+function persistServerStore(): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const payload: PersistedServerStore = {
+      version: 1,
+      adminClaimed,
+      sessionSecret: process.env.SESSION_SECRET ? undefined : SESSION_SECRET,
+      schools: serverSchools,
+      users: serverUsers,
+      workspace: serverWorkspace,
+      savedAt: new Date().toISOString(),
+    };
+    const tmpFile = `${DATA_FILE}.tmp.${process.pid}`;
+    fs.writeFileSync(tmpFile, JSON.stringify(payload), 'utf8');
+    fs.renameSync(tmpFile, DATA_FILE);
+  } catch (err) {
+    console.warn('Server disk persistence skipped (read-only or restricted fs):', err);
+  }
+}
+
+loadServerStoreFromDisk();
+
+// If ADMIN_PASSWORD env is configured, initialize primary admin & seeded accounts without hashes
 if (ENV_ADMIN_PASSWORD.length > 0) {
+  let updatedAny = false;
   for (const u of serverUsers) {
-    const { salt, hash } = hashPassword(ENV_ADMIN_PASSWORD);
-    u.passwordSalt = salt;
-    u.passwordHash = hash;
+    if (!u.passwordHash) {
+      const { salt, hash } = hashPassword(ENV_ADMIN_PASSWORD);
+      u.passwordSalt = salt;
+      u.passwordHash = hash;
+      updatedAny = true;
+    }
   }
   adminClaimed = true;
+  if (updatedAny) persistServerStore();
 }
 
 function getAuthenticatedUser(req: express.Request): ServerUserRecord | null {
@@ -489,6 +584,24 @@ app.post('/api/auth/firebase-session', async (req, res) => {
     }
     const emailLower = fb.email.toLowerCase();
     const isBootAdmin = emailLower === 'mimpioriza@gmail.com';
+    const rawHint =
+      req.body?.profileHint && typeof req.body.profileHint === 'object' ? req.body.profileHint : {};
+    const allowedNonAdminRoles: UserRole[] = ['kepala_sekolah', 'guru', 'siswa'];
+    const hintRole: UserRole = allowedNonAdminRoles.includes(rawHint.role) ? rawHint.role : 'guru';
+    const allowedTeacherTypes: TeacherAssignmentType[] = ['guru_kelas', 'guru_mapel', 'guru_eskul'];
+    const hintTeacherType: TeacherAssignmentType | undefined =
+      hintRole === 'guru' && allowedTeacherTypes.includes(rawHint.teacherType)
+        ? rawHint.teacherType
+        : undefined;
+    const hintSchoolId =
+      typeof rawHint.schoolId === 'string' && rawHint.schoolId.trim() && rawHint.schoolId !== 'ALL'
+        ? rawHint.schoolId.trim().slice(0, 80)
+        : serverSchools[0].id;
+    const hintSchoolName =
+      typeof rawHint.schoolName === 'string' && rawHint.schoolName.trim()
+        ? rawHint.schoolName.trim().slice(0, 140)
+        : serverSchools.find((s) => s.id === hintSchoolId)?.name || serverSchools[0].name;
+
     let user = serverUsers.find((u) => u.uid === fb.localId || u.email.toLowerCase() === emailLower);
     if (!user) {
       const usernameBase =
@@ -501,22 +614,49 @@ app.post('/api/auth/firebase-session', async (req, res) => {
         username: uniqueUsername,
         passwordSalt: '',
         passwordHash: '',
-        displayName: fb.displayName || uniqueUsername,
+        displayName:
+          typeof rawHint.displayName === 'string' && rawHint.displayName.trim()
+            ? rawHint.displayName.trim().slice(0, 120)
+            : fb.displayName || uniqueUsername,
         email: emailLower,
-        role: isBootAdmin ? 'admin' : 'guru',
-        schoolId: isBootAdmin ? 'ALL' : serverSchools[0].id,
-        schoolName: isBootAdmin ? '' : serverSchools[0].name,
-        nipOrNisn: '-',
-        subject: isBootAdmin ? 'Administrator Sistem' : 'Guru Mata Pelajaran',
+        role: isBootAdmin ? 'admin' : hintRole,
+        schoolId: isBootAdmin ? 'ALL' : hintSchoolId,
+        schoolName: isBootAdmin ? '' : hintSchoolName,
+        nipOrNisn:
+          typeof rawHint.nipOrNisn === 'string' && rawHint.nipOrNisn.trim()
+            ? rawHint.nipOrNisn.trim().slice(0, 40)
+            : '-',
+        subject:
+          typeof rawHint.subject === 'string' && rawHint.subject.trim()
+            ? rawHint.subject.trim().slice(0, 80)
+            : isBootAdmin
+              ? 'Administrator Sistem'
+              : hintRole === 'kepala_sekolah'
+                ? 'Kepala Sekolah'
+                : hintRole === 'siswa'
+                  ? 'Siswa'
+                  : 'Guru Mata Pelajaran',
+        teacherType: isBootAdmin ? undefined : hintTeacherType,
         status: 'active',
         createdAt: new Date().toISOString().slice(0, 10),
       };
       serverUsers.unshift(user);
+      persistServerStore();
     } else if (isBootAdmin) {
       user.role = 'admin';
       user.status = 'active';
       user.schoolId = 'ALL';
       user.schoolName = '';
+      persistServerStore();
+    } else if (typeof rawHint.schoolId === 'string' && rawHint.schoolId.trim() && rawHint.schoolId !== 'ALL') {
+      // Keep server mirror aligned with authoritative Firestore schoolId/schoolName
+      if (user.schoolId !== rawHint.schoolId.trim()) {
+        user.schoolId = rawHint.schoolId.trim().slice(0, 80);
+        if (typeof rawHint.schoolName === 'string' && rawHint.schoolName.trim()) {
+          user.schoolName = rawHint.schoolName.trim().slice(0, 140);
+        }
+        persistServerStore();
+      }
     }
     if (user.status !== 'active') {
       res.status(403).json({ error: 'Akun Anda belum aktif atau menunggu persetujuan Admin.' });
@@ -559,6 +699,7 @@ app.post('/api/auth/claim-admin', (req, res) => {
     }
   }
   adminClaimed = true;
+  persistServerStore();
 
   const adminUser = serverUsers.find((u) => u.username === 'admin')!;
   const token = createSessionToken(adminUser);
@@ -662,6 +803,7 @@ app.patch('/api/auth/profile', (req, res) => {
     return;
   }
   caller.avatarUrl = avatarUrl;
+  persistServerStore();
   res.json({ user: sanitizeUser(caller) });
 });
 
@@ -733,6 +875,7 @@ app.post('/api/auth/register', (req, res) => {
   };
 
   serverUsers.unshift(newUser);
+  persistServerStore();
   res.status(201).json({
     message: `Pendaftaran berhasil untuk ${resolvedSchool.name} (${resolvedSchool.educationLevel || 'SMP'} · NPSN ${resolvedSchool.npsn})! Akun Anda menunggu persetujuan Admin sebelum dapat masuk.`,
     user: sanitizeUser(newUser),
@@ -836,19 +979,53 @@ app.post('/api/schools/upsert', (req, res) => {
   }
   serverSchools.unshift(updated);
 
-  // Cascade schoolId & schoolName across serverUsers so every user stays on the same NPSN key
+  // Cascade schoolId & schoolName across serverUsers & serverWorkspace so every record stays on the same NPSN key
   for (const u of serverUsers) {
     if (u.schoolId !== 'ALL' && matchIds.has(u.schoolId)) {
       u.schoolId = nextId;
       u.schoolName = nextName;
     }
   }
+  const rekeyList = (list: Array<Record<string, unknown>>) => {
+    for (const item of list) {
+      if (typeof item.schoolId === 'string' && matchIds.has(item.schoolId)) {
+        item.schoolId = nextId;
+        if ('schoolName' in item) item.schoolName = nextName;
+      }
+    }
+  };
+  rekeyList(serverWorkspace.classrooms);
+  rekeyList(serverWorkspace.documents);
+  rekeyList(serverWorkspace.journals);
+  rekeyList(serverWorkspace.exams);
+  rekeyList(serverWorkspace.attempts);
+  rekeyList(serverWorkspace.supervisionNotes);
+  rekeyList(serverWorkspace.extracurriculars);
+
+  persistServerStore();
 
   res.json({
     school: updated,
     schools: serverSchools,
     users: caller.role === 'admin' ? serverUsers.map(sanitizeUser) : undefined,
   });
+});
+
+app.post('/api/schools/delete', (req, res) => {
+  const admin = requireAdmin(req, res);
+  if (!admin) return;
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter((v: unknown) => typeof v === 'string') : [];
+  if (ids.length === 0) {
+    res.status(400).json({ error: 'Pilih minimal satu sekolah untuk dihapus.' });
+    return;
+  }
+  const idSet = new Set<string>(ids);
+  const remaining = serverSchools.filter((s) => !idSet.has(s.id));
+  if (remaining.length > 0) {
+    serverSchools.splice(0, serverSchools.length, ...remaining);
+    persistServerStore();
+  }
+  res.json({ ok: true, schools: serverSchools });
 });
 
 app.get('/api/auth/me', (req, res) => {
@@ -927,6 +1104,7 @@ app.post('/api/admin/users', (req, res) => {
   };
 
   serverUsers.unshift(created);
+  persistServerStore();
   res.status(201).json({ user: sanitizeUser(created), users: serverUsers.map(sanitizeUser) });
 });
 
@@ -995,6 +1173,7 @@ app.patch('/api/admin/users/:uid', (req, res) => {
     target.passwordHash = hash;
   }
 
+  persistServerStore();
   res.json({ user: sanitizeUser(target), users: serverUsers.map(sanitizeUser) });
 });
 
@@ -1013,6 +1192,7 @@ app.delete('/api/admin/users/:uid', (req, res) => {
   }
 
   serverUsers.splice(idx, 1);
+  persistServerStore();
   res.json({ ok: true, users: serverUsers.map(sanitizeUser) });
 });
 
@@ -1033,7 +1213,157 @@ app.post('/api/admin/users/bulk-delete', (req, res) => {
       deletedCount++;
     }
   }
+  persistServerStore();
   res.json({ ok: true, deletedCount, users: serverUsers.map(sanitizeUser) });
+});
+
+/* ---------------- WORKSPACE PERSISTENCE SYNC ROUTES ---------------- */
+
+function mergeRecordsById(
+  existingList: Array<Record<string, unknown>>,
+  incomingList: Array<Record<string, unknown>>,
+  allowedPredicate: (item: Record<string, unknown>) => boolean,
+  deletedIds?: string[]
+): Array<Record<string, unknown>> {
+  const map = new Map<string, Record<string, unknown>>();
+  for (const item of existingList) {
+    if (typeof item.id === 'string' && item.id) {
+      map.set(item.id, item);
+    }
+  }
+  for (const item of incomingList) {
+    if (item && typeof item === 'object' && typeof item.id === 'string' && item.id && allowedPredicate(item)) {
+      map.set(item.id, item);
+    }
+  }
+  if (Array.isArray(deletedIds)) {
+    for (const delId of deletedIds) {
+      const current = map.get(delId);
+      if (current && allowedPredicate(current)) {
+        map.delete(delId);
+      }
+    }
+  }
+  return Array.from(map.values());
+}
+
+app.get('/api/workspace/sync', (req, res) => {
+  const caller = getAuthenticatedUser(req);
+  if (!caller) {
+    res.status(401).json({ error: 'Sesi login tidak valid.' });
+    return;
+  }
+  const isAdminUser = caller.role === 'admin';
+  const sid = caller.schoolId;
+
+  const filterBySchool = (list: Array<Record<string, unknown>>) =>
+    isAdminUser ? list : list.filter((item) => item.schoolId === sid);
+
+  res.json({
+    schools: serverSchools,
+    classrooms: filterBySchool(serverWorkspace.classrooms),
+    documents: isAdminUser
+      ? serverWorkspace.documents
+      : caller.role === 'kepala_sekolah'
+        ? filterBySchool(serverWorkspace.documents)
+        : serverWorkspace.documents.filter((d) => d.ownerId === caller.uid),
+    journals: isAdminUser
+      ? serverWorkspace.journals
+      : caller.role === 'kepala_sekolah'
+        ? filterBySchool(serverWorkspace.journals)
+        : serverWorkspace.journals.filter((j) => j.ownerId === caller.uid),
+    exams: isAdminUser
+      ? serverWorkspace.exams
+      : caller.role === 'siswa'
+        ? serverWorkspace.exams.filter((e) => e.schoolId === sid && e.isPublishedCbt === true)
+        : caller.role === 'kepala_sekolah'
+          ? filterBySchool(serverWorkspace.exams)
+          : serverWorkspace.exams.filter((e) => e.ownerId === caller.uid || e.schoolId === sid),
+    attempts: isAdminUser
+      ? serverWorkspace.attempts
+      : caller.role === 'siswa'
+        ? serverWorkspace.attempts.filter((a) => a.studentUid === caller.uid)
+        : filterBySchool(serverWorkspace.attempts),
+    supervisionNotes: filterBySchool(serverWorkspace.supervisionNotes),
+    extracurriculars: filterBySchool(serverWorkspace.extracurriculars),
+  });
+});
+
+app.put('/api/workspace/sync', (req, res) => {
+  const caller = getAuthenticatedUser(req);
+  if (!caller) {
+    res.status(401).json({ error: 'Sesi login tidak valid.' });
+    return;
+  }
+  const body = req.body ?? {};
+  const isAdminUser = caller.role === 'admin';
+  const sid = caller.schoolId;
+
+  const canMutateSchoolItem = (item: Record<string, unknown>) =>
+    isAdminUser || (typeof item.schoolId === 'string' && item.schoolId === sid);
+  const canMutateOwnedItem = (item: Record<string, unknown>) =>
+    isAdminUser ||
+    item.ownerId === caller.uid ||
+    (caller.role === 'guru' && typeof item.schoolId === 'string' && item.schoolId === sid);
+
+  if (Array.isArray(body.classrooms)) {
+    serverWorkspace.classrooms = mergeRecordsById(
+      serverWorkspace.classrooms,
+      body.classrooms,
+      (item) => (caller.role === 'siswa' ? false : canMutateOwnedItem(item)),
+      Array.isArray(body.deletedClassroomIds) ? body.deletedClassroomIds : undefined
+    );
+  }
+  if (Array.isArray(body.documents)) {
+    serverWorkspace.documents = mergeRecordsById(
+      serverWorkspace.documents,
+      body.documents,
+      (item) => (caller.role === 'siswa' ? false : canMutateOwnedItem(item)),
+      Array.isArray(body.deletedDocumentIds) ? body.deletedDocumentIds : undefined
+    );
+  }
+  if (Array.isArray(body.journals)) {
+    serverWorkspace.journals = mergeRecordsById(
+      serverWorkspace.journals,
+      body.journals,
+      (item) => (caller.role === 'siswa' ? false : canMutateOwnedItem(item)),
+      Array.isArray(body.deletedJournalIds) ? body.deletedJournalIds : undefined
+    );
+  }
+  if (Array.isArray(body.exams)) {
+    serverWorkspace.exams = mergeRecordsById(
+      serverWorkspace.exams,
+      body.exams,
+      (item) => (caller.role === 'siswa' ? false : canMutateOwnedItem(item)),
+      Array.isArray(body.deletedExamIds) ? body.deletedExamIds : undefined
+    );
+  }
+  if (Array.isArray(body.attempts)) {
+    serverWorkspace.attempts = mergeRecordsById(
+      serverWorkspace.attempts,
+      body.attempts,
+      (item) => isAdminUser || item.studentUid === caller.uid || canMutateSchoolItem(item),
+      isAdminUser && Array.isArray(body.deletedAttemptIds) ? body.deletedAttemptIds : undefined
+    );
+  }
+  if (Array.isArray(body.supervisionNotes)) {
+    serverWorkspace.supervisionNotes = mergeRecordsById(
+      serverWorkspace.supervisionNotes,
+      body.supervisionNotes,
+      (item) => (caller.role === 'admin' || caller.role === 'kepala_sekolah') && canMutateSchoolItem(item)
+    );
+  }
+  if (Array.isArray(body.extracurriculars)) {
+    serverWorkspace.extracurriculars = mergeRecordsById(
+      serverWorkspace.extracurriculars,
+      body.extracurriculars,
+      (item) => caller.role !== 'siswa' && canMutateSchoolItem(item),
+      Array.isArray(body.deletedExtracurricularIds) ? body.deletedExtracurricularIds : undefined
+    );
+  }
+
+  persistServerStore();
+  res.json({ ok: true, savedAt: new Date().toISOString() });
 });
 
 /* ---------------- GEMINI AI ASSISTANT ROUTES ---------------- */

@@ -45,7 +45,7 @@ interface AuthScreenProps {
   authSuccess: string;
   onClaimAdmin: (password: string) => Promise<void>;
   onUsernameLogin: (username: string, password: string, role: UserRole) => Promise<void>;
-  onGoogleLogin: () => void;
+  onGoogleLogin: (preferredRole?: UserRole) => void;
   onRegisterAccount: (payload: {
     username: string;
     password: string;
@@ -592,7 +592,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       <button
                         type="button"
                         disabled={googleLoading}
-                        onClick={onGoogleLogin}
+                        onClick={() => onGoogleLogin(selectedRole)}
                         className="w-full vista-btn-secondary py-2.5 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                       >
                         <LogIn className="w-3.5 h-3.5 text-[#4d7c0f]" />
