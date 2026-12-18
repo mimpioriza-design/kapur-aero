@@ -223,10 +223,60 @@ export async function backfillPublicSchoolsCatalog(
 
   for (const sch of targets.slice(0, 30)) {
     try {
-      await persistSchoolToCloud(sch, false);
+      await persistPublicSchoolSummaryToCloud(sch, false);
     } catch {
       // Skip schools this user does not own
     }
+  }
+}
+
+export async function adminUpsertUserInCloud(profile: UserProfile): Promise<void> {
+  if (!auth.currentUser || profile.isDemo) return;
+  const safeUid = toSafeFirestoreId(profile.uid);
+  const path = `users/${safeUid}`;
+  try {
+    const ref = doc(db, 'users', safeUid);
+    const existing = await getDoc(ref);
+    const payload = stripUndefinedDeep({
+      uid: safeUid.slice(0, 128),
+      username: (profile.username || profile.email.split('@')[0] || 'user').slice(0, 40),
+      displayName: (profile.displayName || 'Pengguna').slice(0, 120),
+      email: (profile.email || `${safeUid}@sekolah.sch.id`).slice(0, 160),
+      role: profile.role,
+      schoolId: (profile.role === 'admin' ? 'ALL' : profile.schoolId || '').slice(0, 80),
+      schoolName: (profile.role === 'admin' ? '' : profile.schoolName || '').slice(0, 140),
+      nipOrNisn: (profile.nipOrNisn || '-').slice(0, 40),
+      subject: (profile.subject || 'Umum').slice(0, 80),
+      ...(profile.teacherType ? { teacherType: profile.teacherType } : {}),
+      status:
+        profile.status === 'pending'
+          ? 'pending'
+          : profile.status === 'inactive'
+            ? 'inactive'
+            : 'active',
+      updatedAt: serverTimestamp(),
+    });
+    if (existing.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function adminDeleteUserInCloud(uid: string): Promise<void> {
+  if (!auth.currentUser) return;
+  const safeUid = toSafeFirestoreId(uid);
+  const path = `users/${safeUid}`;
+  try {
+    await deleteDoc(doc(db, 'users', safeUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

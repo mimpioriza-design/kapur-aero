@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   BookOpen,
   Building2,
@@ -25,6 +25,7 @@ import type {
   UserRole,
 } from '../types';
 import { buildCanonicalSchoolIdFromNpsn } from '../utils/academicLogic';
+import { findSchoolByNpsnOrCode } from '../utils/persistenceLogic';
 import {
   EDUCATION_LEVEL_OPTIONS,
   inferEducationLevelFromName,
@@ -127,7 +128,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [regName, setRegName] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regJabatanKey, setRegJabatanKey] = useState<JabatanKey>('Wali Kelas');
-  const [regSchoolId, setRegSchoolId] = useState(schools[0]?.id || '');
   const [regSchoolCodeInput, setRegSchoolCodeInput] = useState('');
   const [regNewSchoolName, setRegNewSchoolName] = useState('');
   const [regNewSchoolLevel, setRegNewSchoolLevel] = useState<EducationLevel>('SMP');
@@ -141,36 +141,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [cbtCode, setCbtCode] = useState(exams.find((e) => e.isPublishedCbt)?.cbtCode || 'MAT-VII202');
   const [cbtError, setCbtError] = useState('');
 
-  const matchedSchoolByCode = useMemo(() => {
-    const clean = regSchoolCodeInput.trim().toUpperCase();
-    if (!clean) return null;
-    return (
-      schools.find(
-        (s) => s.schoolCode.toUpperCase() === clean || s.npsn.toUpperCase() === clean
-      ) || null
-    );
-  }, [regSchoolCodeInput, schools]);
+  const matchedSchoolByCode = useMemo(
+    () => findSchoolByNpsnOrCode(schools, regSchoolCodeInput),
+    [regSchoolCodeInput, schools]
+  );
 
-  const isNewSchoolCode = regSchoolCodeInput.trim().length >= 3 && !matchedSchoolByCode;
-
-  useEffect(() => {
-    if (schools.length > 0 && !schools.some((s) => s.id === regSchoolId)) {
-      setRegSchoolId(schools[0].id);
-    }
-  }, [schools, regSchoolId]);
+  const isNewSchoolCode = regSchoolCodeInput.trim().length >= 5 && !matchedSchoolByCode;
 
   const handleGoogleRegisterClick = () => {
     setRegError('');
     const cleanCode = regSchoolCodeInput.trim().toUpperCase();
-    if (cleanCode && cleanCode.length < 3) {
-      setRegError('Kode sekolah / NPSN minimal 3 karakter.');
+    if (cleanCode.length < 5) {
+      setRegError(
+        'Masukkan NPSN sekolah Anda (minimal 5 karakter) agar sistem menyelaraskan data dengan rekan satu sekolah.'
+      );
       return;
     }
-    const resolvedSchoolId = matchedSchoolByCode?.id || regSchoolId;
-    if (!cleanCode && !resolvedSchoolId) {
-      setRegError('Pilih sekolah dari daftar atau masukkan Kode Sekolah / NPSN Anda.');
-      return;
-    }
+    const resolvedSchoolId = matchedSchoolByCode?.id || buildCanonicalSchoolIdFromNpsn(cleanCode);
     const mapped = resolveJabatanMapping(regJabatanKey);
     const detail = regJabatanDetail.trim();
     const subjectLabel = detail ? `${regJabatanKey} — ${detail}` : regJabatanKey;
@@ -179,7 +166,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       displayName: regName.trim() || undefined,
       role: mapped.role,
       schoolId: resolvedSchoolId,
-      schoolCodeOrNpsn: cleanCode || undefined,
+      schoolCodeOrNpsn: cleanCode,
       schoolName: isNewSchoolCode ? regNewSchoolName.trim() || undefined : matchedSchoolByCode?.name,
       educationLevel: isNewSchoolCode ? regNewSchoolLevel : matchedSchoolByCode?.educationLevel,
       nipOrNisn: regNip.trim() || '-',
@@ -238,17 +225,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
 
     const cleanCode = regSchoolCodeInput.trim().toUpperCase();
-    if (cleanCode && cleanCode.length < 3) {
-      setRegError('Kode sekolah / NPSN minimal 3 karakter.');
+    if (cleanCode.length < 5) {
+      setRegError(
+        'Masukkan NPSN sekolah Anda (minimal 5 karakter) agar sistem menyelaraskan data dengan rekan satu sekolah.'
+      );
       return;
     }
 
-    const resolvedSchoolId = matchedSchoolByCode?.id || regSchoolId;
-    if (!cleanCode && !resolvedSchoolId) {
-      setRegError('Pilih sekolah dari daftar atau masukkan Kode Sekolah / NPSN Anda.');
-      return;
-    }
-
+    const resolvedSchoolId = matchedSchoolByCode?.id || buildCanonicalSchoolIdFromNpsn(cleanCode);
     const mapped = resolveJabatanMapping(regJabatanKey);
     const detail = regJabatanDetail.trim();
     const subjectLabel = detail ? `${regJabatanKey} — ${detail}` : regJabatanKey;
@@ -260,7 +244,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       email: regEmail.trim().toLowerCase(),
       role: mapped.role,
       schoolId: resolvedSchoolId,
-      schoolCodeOrNpsn: cleanCode || undefined,
+      schoolCodeOrNpsn: cleanCode,
       schoolName: isNewSchoolCode ? regNewSchoolName.trim() || undefined : matchedSchoolByCode?.name,
       educationLevel: isNewSchoolCode ? regNewSchoolLevel : matchedSchoolByCode?.educationLevel,
       nipOrNisn: regNip.trim() || '-',
@@ -875,38 +859,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     {JABATAN_KEY_OPTIONS.find((o) => o.jabatan === regJabatanKey)?.description}
                   </p>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div className="space-y-1">
-                      <label htmlFor="reg-school" className="block text-xs font-semibold text-[#3f4e45]">
-                        Pilih Sekolah Terdaftar
-                      </label>
-                      <select
-                        id="reg-school"
-                        value={regSchoolId}
-                        disabled={Boolean(regSchoolCodeInput.trim())}
-                        onChange={(e) => setRegSchoolId(e.target.value)}
-                        className="vista-input w-full px-3 py-2 rounded-lg text-sm disabled:opacity-60"
-                      >
-                        {schools.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            [{s.educationLevel || inferEducationLevelFromName(s.name)}] {s.name} ({s.npsn || s.schoolCode})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="space-y-1">
-                      <label htmlFor="reg-code" className="block text-xs font-semibold text-[#3f4e45]">
-                        Atau Input Kode Sekolah / NPSN
-                      </label>
-                      <input
-                        id="reg-code"
-                        type="text"
-                        value={regSchoolCodeInput}
-                        onChange={(e) => setRegSchoolCodeInput(e.target.value)}
-                        placeholder="Contoh: 20201699"
-                        className="vista-input w-full px-3 py-2 rounded-lg text-sm font-mono"
-                      />
-                    </div>
+                  <div className="space-y-1">
+                    <label htmlFor="reg-code" className="block text-xs font-semibold text-[#3f4e45]">
+                      NPSN Sekolah (ID Key Penyelaras Data)
+                    </label>
+                    <input
+                      id="reg-code"
+                      data-testid="reg-npsn-input"
+                      type="text"
+                      required
+                      minLength={5}
+                      value={regSchoolCodeInput}
+                      onChange={(e) => setRegSchoolCodeInput(e.target.value)}
+                      placeholder="Masukkan NPSN sekolah Anda (contoh: 20201699)"
+                      className="vista-input w-full px-3 py-2 rounded-lg text-sm font-mono"
+                    />
+                    <p className="text-[11px] text-[#5d6b62]">
+                      Semua pengguna dengan NPSN yang sama otomatis terhubung ke satu sekolah dan berbagi data siswa &amp; nilai.
+                    </p>
                   </div>
 
                   {/* Dynamic Smart Feedback for User-Entered NPSN / School Code */}

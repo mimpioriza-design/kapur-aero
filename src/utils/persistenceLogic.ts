@@ -328,3 +328,44 @@ export function resolveAuthoritativeGoogleProfile(params: {
 
   return { profile, shouldPersistToCloud: true };
 }
+
+/**
+ * Matches a school by NPSN, schoolCode, or canonical `sch-npsn-<npsn>` ID,
+ * ignoring spaces/hyphens/case so users entering the same NPSN always land in the same school tenant.
+ */
+export function findSchoolByNpsnOrCode(schools: School[], rawInput: string): School | null {
+  const clean = rawInput.trim().toUpperCase().replace(/[\s-]+/g, '');
+  if (!clean) return null;
+  const strippedPrefix = clean.replace(/^SCHNPSN/, '');
+  return (
+    schools.find((s) => {
+      const npsnNorm = (s.npsn || '').trim().toUpperCase().replace(/[\s-]+/g, '');
+      const codeNorm = (s.schoolCode || '').trim().toUpperCase().replace(/[\s-]+/g, '');
+      const idNorm = (s.id || '').trim().toUpperCase().replace(/[\s-]+/g, '').replace(/^SCHNPSN/, '');
+      return (
+        (npsnNorm && (npsnNorm === clean || npsnNorm === strippedPrefix)) ||
+        (codeNorm && (codeNorm === clean || codeNorm === strippedPrefix)) ||
+        (idNorm && (idNorm === clean || idNorm === strippedPrefix))
+      );
+    }) || null
+  );
+}
+
+/**
+ * Merges cloud Firestore users with the current signed-in user for Admin cross-device sessions
+ * without resurrecting deleted seed users.
+ */
+export function resolveAuthoritativeCloudUsers(
+  cloudUsers: UserProfile[] | undefined,
+  currentUser: UserProfile
+): UserProfile[] {
+  const map = new Map<string, UserProfile>();
+  for (const u of cloudUsers || []) {
+    if (u?.uid) map.set(u.uid, u);
+  }
+  map.set(currentUser.uid, {
+    ...(map.get(currentUser.uid) || currentUser),
+    ...currentUser,
+  });
+  return Array.from(map.values());
+}

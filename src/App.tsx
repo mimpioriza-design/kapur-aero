@@ -18,6 +18,8 @@ import {
   SEED_USERS,
 } from './data/seedData';
 import {
+  adminDeleteUserInCloud,
+  adminUpsertUserInCloud,
   backfillPublicSchoolsCatalog,
   deleteCloudDoc,
   fetchPublicSchoolsFromCloud,
@@ -63,6 +65,7 @@ import {
   formatFirebaseAuthError,
   mergeRecordsById,
   mergeSchoolsSafely,
+  resolveAuthoritativeCloudUsers,
   resolveAuthoritativeGoogleProfile,
   type GoogleRegistrationPreset,
 } from './utils/persistenceLogic';
@@ -172,17 +175,18 @@ function InnerApp() {
     const raw = loadLocalState();
     return normalizeDatasetSchoolKeys({
       schools: raw?.schools?.length ? raw.schools : SEED_SCHOOLS,
-      users: raw?.users?.length ? raw.users : SEED_USERS,
-      classrooms: raw?.classrooms?.length ? raw.classrooms : SEED_CLASSROOMS,
-      documents: raw?.documents?.length ? raw.documents : SEED_DOCUMENTS,
-      journals: raw?.journals?.length ? raw.journals : SEED_JOURNALS,
-      exams: raw?.exams?.length ? raw.exams : SEED_EXAMS,
-      attempts: raw?.attempts?.length ? raw.attempts : SEED_ATTEMPTS,
-      supervisionNotes: raw?.supervisionNotes?.length ? raw.supervisionNotes : SEED_SUPERVISION,
-      extracurriculars:
-        raw?.extracurriculars && raw.extracurriculars.length > 0
-          ? raw.extracurriculars
-          : SEED_EXTRACURRICULARS,
+      users: Array.isArray(raw?.users) ? raw.users : SEED_USERS,
+      classrooms: Array.isArray(raw?.classrooms) ? raw.classrooms : SEED_CLASSROOMS,
+      documents: Array.isArray(raw?.documents) ? raw.documents : SEED_DOCUMENTS,
+      journals: Array.isArray(raw?.journals) ? raw.journals : SEED_JOURNALS,
+      exams: Array.isArray(raw?.exams) ? raw.exams : SEED_EXAMS,
+      attempts: Array.isArray(raw?.attempts) ? raw.attempts : SEED_ATTEMPTS,
+      supervisionNotes: Array.isArray(raw?.supervisionNotes)
+        ? raw.supervisionNotes
+        : SEED_SUPERVISION,
+      extracurriculars: Array.isArray(raw?.extracurriculars)
+        ? raw.extracurriculars
+        : SEED_EXTRACURRICULARS,
     });
   }, []);
 
@@ -507,13 +511,11 @@ function InnerApp() {
 
         // 2. Exchange Firebase ID token for optional backend session, hinting cloudProfile if present
         let serverProfile: UserProfile | null = null;
+        let serverTokenObtained = false;
         let syncedSchools = schoolsRef.current;
         if (pendingSetup?.newSchool) {
           syncedSchools = mergeSchoolLists(syncedSchools, [pendingSetup.newSchool], true);
           setSchools(syncedSchools);
-          await persistSchoolToCloud(pendingSetup.newSchool, false).catch((err) => {
-            console.warn('Cloud new school create warning:', err);
-          });
         }
         try {
           const idToken = await fbUser.getIdToken();
@@ -541,6 +543,7 @@ function InnerApp() {
                   }
                 : { role: safeHintRole }
           );
+          serverTokenObtained = true;
           setBackendAuthAvailable(true);
           setAuthToken(serverSession.token);
           serverProfile = serverSession.user;
@@ -581,6 +584,11 @@ function InnerApp() {
         if (shouldPersistToCloud) {
           await saveUserProfileToCloud(profile);
         }
+        if (pendingSetup?.newSchool) {
+          await persistSchoolToCloud(pendingSetup.newSchool, false).catch((err) => {
+            console.warn('Cloud new school create warning:', err);
+          });
+        }
 
         setCurrentUser(profile);
         setTeacherTab(profile.teacherType === 'guru_eskul' ? 'eskul' : 'overview');
@@ -592,54 +600,96 @@ function InnerApp() {
 
         // 5. Pull all permanent Firestore data owned by this user or shared within their school NPSN
         const cloudData = await syncCloudDataForUser(profile);
-        if (cloudData.schools?.length) {
-          syncedSchools = mergeSchoolLists(syncedSchools, cloudData.schools, true);
-          setSchools(syncedSchools);
-        }
-        // Backfill publicSchools catalog in Firestore so schools added earlier become visible on all other laptops
-        void backfillPublicSchoolsCatalog(syncedSchools, {
-          isAdmin: profile.role === 'admin',
-          activeSchoolId: profile.schoolId,
-          isDemo: profile.isDemo,
-        });
+        const isCloudOnlyAdmin = profile.role === 'admin' && !serverTokenObtained;
 
-        if (cloudData.classrooms?.length) {
-          setClassrooms((prev) =>
-            mergeRecordsById(prev, cloudData.classrooms, { preferRemote: true })
-          );
+        if (cloudData.schools?.length) {
+          syncedSchools = isCloudOnlyAdmin
+            ? cloudData.schools
+            : mergeSchoolLists(syncedSchools, cloudData.schools, true);
+          setSchools(syncedSchools);
+          // Only backfill schools that actually exist in Firestore /schools so deleted schools are never recreated
+          void backfillPublicSchoolsCatalog(cloudData.schools, {
+            isAdmin: profile.role === 'admin',
+            activeSchoolId: profile.schoolId,
+            isDemo: profile.isDemo,
+          });
+        }
+
+        if (isCloudOnlyAdmin) {
+          const hasCloudFootprint =
+            (cloudData.schools?.length || 0) > 0 ||
+            (cloudData.users?.length || 0) > 0 ||
+            (cloudData.classrooms?.length || 0) > 0 ||
+            (cloudData.documents?.length || 0) > 0 ||
+            (cloudData.journals?.length || 0) > 0 ||
+            (cloudData.exams?.length || 0) > 0;
+          if (hasCloudFootprint) {
+            setClassrooms(cloudData.classrooms || []);
+            setDocuments(cloudData.documents || []);
+            setJournals(cloudData.journals || []);
+            setExams(cloudData.exams || []);
+            setAttempts(cloudData.attempts || []);
+            setExtracurriculars(cloudData.extracurriculars || []);
+            setSupervisionNotes(cloudData.supervisionNotes || []);
+          }
+        } else {
+          if (cloudData.classrooms?.length) {
+            setClassrooms((prev) =>
+              mergeRecordsById(prev, cloudData.classrooms, { preferRemote: true })
+            );
+          }
+          if (cloudData.documents?.length) {
+            setDocuments((prev) =>
+              mergeRecordsById(prev, cloudData.documents, { preferRemote: true })
+            );
+          }
+          if (cloudData.journals?.length) {
+            setJournals((prev) =>
+              mergeRecordsById(prev, cloudData.journals, { preferRemote: true })
+            );
+          }
+          if (cloudData.exams?.length) {
+            setExams((prev) => mergeRecordsById(prev, cloudData.exams, { preferRemote: true }));
+          }
+          if (cloudData.attempts?.length) {
+            setAttempts((prev) =>
+              mergeRecordsById(prev, cloudData.attempts, { preferRemote: true })
+            );
+          }
+          if (cloudData.extracurriculars?.length) {
+            setExtracurriculars((prev) =>
+              mergeRecordsById(prev, cloudData.extracurriculars, { preferRemote: true })
+            );
+          }
+          if (cloudData.supervisionNotes?.length) {
+            setSupervisionNotes((prev) =>
+              mergeRecordsById(prev, cloudData.supervisionNotes, { preferRemote: true })
+            );
+          }
         }
         // Only create a starter classroom if neither local nor Firestore has a classroom for this teacher
         ensurePersonalClassroom(profile, syncedSchools, cloudData.classrooms);
 
-        if (cloudData.documents?.length) {
-          setDocuments((prev) =>
-            mergeRecordsById(prev, cloudData.documents, { preferRemote: true })
-          );
+        if (cloudData.users?.length) {
+          const cloudUsers = cloudData.users;
+          if (isCloudOnlyAdmin) {
+            const resolvedUsers = resolveAuthoritativeCloudUsers(cloudUsers, profile);
+            setUsers(resolvedUsers);
+            setPendingCount(resolvedUsers.filter((u) => u.status === 'pending').length);
+          } else if (profile.role === 'admin') {
+            setUsers((prev) => {
+              const merged = mergeRecordsById(
+                prev.map((u) => ({ ...u, id: u.uid })),
+                cloudUsers.map((u) => ({ ...u, id: u.uid })),
+                { preferRemote: true }
+              ).map(({ id: _id, ...rest }) => rest as UserProfile);
+              setPendingCount(merged.filter((u) => u.status === 'pending').length);
+              return merged;
+            });
+          } else {
+            setUsers(cloudUsers);
+          }
         }
-        if (cloudData.journals?.length) {
-          setJournals((prev) =>
-            mergeRecordsById(prev, cloudData.journals, { preferRemote: true })
-          );
-        }
-        if (cloudData.exams?.length) {
-          setExams((prev) => mergeRecordsById(prev, cloudData.exams, { preferRemote: true }));
-        }
-        if (cloudData.attempts?.length) {
-          setAttempts((prev) =>
-            mergeRecordsById(prev, cloudData.attempts, { preferRemote: true })
-          );
-        }
-        if (cloudData.extracurriculars?.length) {
-          setExtracurriculars((prev) =>
-            mergeRecordsById(prev, cloudData.extracurriculars, { preferRemote: true })
-          );
-        }
-        if (cloudData.supervisionNotes?.length) {
-          setSupervisionNotes((prev) =>
-            mergeRecordsById(prev, cloudData.supervisionNotes, { preferRemote: true })
-          );
-        }
-        if (cloudData.users?.length && profile.role !== 'admin') setUsers(cloudData.users);
       } catch (err) {
         console.error('Auth profile sync warning:', err);
       }
@@ -881,7 +931,9 @@ function InnerApp() {
     await refreshServerAuthStatus();
   };
 
-  // Admin User Management API actions (Bearer token protected on server)
+  // Admin User Management actions (supports both local Express Bearer session AND direct Firebase Cloud Admin across devices)
+  const isCloudAdminSession = Boolean(currentUser?.role === 'admin' && auth.currentUser);
+
   const handleAdminCreateUser = async (payload: {
     username: string;
     password: string;
@@ -895,16 +947,43 @@ function InnerApp() {
     teacherType?: TeacherAssignmentType;
     status: UserAccountStatus;
   }) => {
-    if (!authToken) {
+    if (!authToken && !isCloudAdminSession) {
       throw new Error('Sesi Admin diperlukan. Silakan masuk ulang menggunakan akun Admin.');
     }
     const normalizedPayload =
       payload.role === 'admin'
         ? { ...payload, schoolId: 'ALL', schoolName: '' }
         : payload;
-    const res = await adminCreateUser(authToken, normalizedPayload);
-    setUsers(res.users);
-    setPendingCount(res.users.filter((u) => u.status === 'pending').length);
+
+    if (authToken) {
+      const res = await adminCreateUser(authToken, normalizedPayload);
+      setUsers(res.users);
+      setPendingCount(res.users.filter((u) => u.status === 'pending').length);
+      if (auth.currentUser && res.user) {
+        await adminUpsertUserInCloud(res.user).catch(console.error);
+      }
+      return;
+    }
+
+    const newProfile: UserProfile = {
+      uid: `usr-cloud-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      username: normalizedPayload.username.trim().toLowerCase() || normalizedPayload.email.split('@')[0],
+      displayName: normalizedPayload.displayName.trim(),
+      email: normalizedPayload.email.trim().toLowerCase(),
+      role: normalizedPayload.role,
+      schoolId: normalizedPayload.schoolId,
+      schoolName: normalizedPayload.schoolName,
+      nipOrNisn: normalizedPayload.nipOrNisn.trim() || '-',
+      subject: normalizedPayload.subject.trim() || '-',
+      teacherType: normalizedPayload.teacherType,
+      status: normalizedPayload.status,
+    };
+    await adminUpsertUserInCloud(newProfile);
+    setUsers((prev) => {
+      const next = [newProfile, ...prev.filter((u) => u.uid !== newProfile.uid)];
+      setPendingCount(next.filter((u) => u.status === 'pending').length);
+      return next;
+    });
   };
 
   const handleAdminUpdateUser = async (
@@ -922,41 +1001,101 @@ function InnerApp() {
       newPassword?: string;
     }
   ) => {
-    if (!authToken) {
+    if (!authToken && !isCloudAdminSession) {
       throw new Error('Sesi Admin diperlukan. Silakan masuk ulang menggunakan akun Admin.');
     }
     const normalizedPatch =
       patch.role === 'admin' ? { ...patch, schoolId: 'ALL', schoolName: '' } : patch;
-    const res = await adminUpdateUser(authToken, uid, normalizedPatch);
-    setUsers(res.users);
-    setPendingCount(res.users.filter((u) => u.status === 'pending').length);
+
+    if (authToken) {
+      const res = await adminUpdateUser(authToken, uid, normalizedPatch);
+      setUsers(res.users);
+      setPendingCount(res.users.filter((u) => u.status === 'pending').length);
+      const updated = res.users.find((u) => u.uid === uid);
+      if (auth.currentUser && updated) {
+        await adminUpsertUserInCloud(updated).catch(console.error);
+      }
+      return;
+    }
+
+    const existing = users.find((u) => u.uid === uid);
+    if (!existing) {
+      throw new Error('Pengguna tidak ditemukan.');
+    }
+    const { newPassword: _unusedPassword, ...profilePatch } = normalizedPatch;
+    const updatedProfile: UserProfile = {
+      ...existing,
+      ...profilePatch,
+    };
+    await adminUpsertUserInCloud(updatedProfile);
+    setUsers((prev) => {
+      const next = prev.map((u) => (u.uid === uid ? updatedProfile : u));
+      setPendingCount(next.filter((u) => u.status === 'pending').length);
+      return next;
+    });
   };
 
   const handleAdminDeleteUser = async (uid: string) => {
-    if (!authToken) {
+    if (!authToken && !isCloudAdminSession) {
       throw new Error('Sesi Admin diperlukan. Silakan masuk ulang menggunakan akun Admin.');
     }
-    const res = await adminDeleteUser(authToken, uid);
-    setUsers(res.users);
-    setPendingCount(res.users.filter((u) => u.status === 'pending').length);
+    if (uid === currentUser?.uid) {
+      throw new Error('Akun Admin yang sedang aktif tidak dapat dihapus.');
+    }
+    if (authToken) {
+      const res = await adminDeleteUser(authToken, uid);
+      setUsers(res.users);
+      setPendingCount(res.users.filter((u) => u.status === 'pending').length);
+      if (auth.currentUser) {
+        await adminDeleteUserInCloud(uid).catch(console.error);
+      }
+      return;
+    }
+
+    await adminDeleteUserInCloud(uid);
+    setUsers((prev) => {
+      const next = prev.filter((u) => u.uid !== uid);
+      setPendingCount(next.filter((u) => u.status === 'pending').length);
+      return next;
+    });
   };
 
   const handleAdminBulkDeleteUsers = async (uids: string[]) => {
-    if (!authToken) {
+    if (!authToken && !isCloudAdminSession) {
       throw new Error('Sesi Admin diperlukan. Silakan masuk ulang menggunakan akun Admin.');
     }
-    const res = await adminBulkDeleteUsers(authToken, uids);
-    setUsers(res.users);
-    setPendingCount(res.users.filter((u) => u.status === 'pending').length);
-    return res.deletedCount;
+    const safeUids = uids.filter((id) => id !== currentUser?.uid);
+    if (safeUids.length === 0) return 0;
+
+    if (authToken) {
+      const res = await adminBulkDeleteUsers(authToken, safeUids);
+      setUsers(res.users);
+      setPendingCount(res.users.filter((u) => u.status === 'pending').length);
+      if (auth.currentUser) {
+        await Promise.all(
+          safeUids.map((id) => adminDeleteUserInCloud(id).catch(console.error))
+        );
+      }
+      return res.deletedCount;
+    }
+
+    await Promise.all(safeUids.map((id) => adminDeleteUserInCloud(id)));
+    const idSet = new Set(safeUids);
+    setUsers((prev) => {
+      const next = prev.filter((u) => !idSet.has(u.uid));
+      setPendingCount(next.filter((u) => u.status === 'pending').length);
+      return next;
+    });
+    return safeUids.length;
   };
 
   const handleDeleteSchools = (ids: string[]) => {
     const idSet = new Set(ids);
-    setSchools((prev) => {
-      const remaining = prev.filter((s) => !idSet.has(s.id));
-      return remaining.length > 0 ? remaining : prev;
-    });
+    const remaining = schools.filter((s) => !idSet.has(s.id));
+    if (remaining.length === 0) {
+      return;
+    }
+    setSchools(remaining);
     if (authToken) {
       deleteSchoolsOnServer(authToken, ids).catch(console.error);
     }
@@ -973,33 +1112,54 @@ function InnerApp() {
     const cleanTitle = newTitle.trim();
     if (!cleanTitle) return;
     if (category === 'classrooms') {
+      const target = classrooms.find((c) => c.id === id);
+      const updated = target ? { ...target, subject: cleanTitle } : null;
       setClassrooms((prev) =>
         prev.map((c) => (c.id === id ? { ...c, subject: cleanTitle } : c))
       );
+      if (updated) {
+        persistClassroomToCloud(updated, currentUser?.isDemo).catch(console.error);
+      }
     } else if (category === 'documents') {
+      const target = documents.find((d) => d.id === id);
+      const updated = target
+        ? { ...target, title: cleanTitle, updatedAt: new Date().toISOString().slice(0, 10) }
+        : null;
       setDocuments((prev) =>
-        prev.map((d) =>
-          d.id === id
-            ? { ...d, title: cleanTitle, updatedAt: new Date().toISOString().slice(0, 10) }
-            : d
-        )
+        prev.map((d) => (d.id === id && updated ? updated : d))
       );
+      if (updated) {
+        persistDocumentToCloud(updated, currentUser?.isDemo).catch(console.error);
+      }
     } else if (category === 'exams') {
+      const target = exams.find((e) => e.id === id);
+      const updated = target
+        ? { ...target, title: cleanTitle, updatedAt: new Date().toISOString().slice(0, 10) }
+        : null;
       setExams((prev) =>
-        prev.map((e) =>
-          e.id === id
-            ? { ...e, title: cleanTitle, updatedAt: new Date().toISOString().slice(0, 10) }
-            : e
-        )
+        prev.map((e) => (e.id === id && updated ? updated : e))
       );
+      if (updated) {
+        persistExamToCloud(updated, currentUser?.isDemo).catch(console.error);
+      }
     } else if (category === 'journals') {
+      const target = journals.find((j) => j.id === id);
+      const updated = target ? { ...target, topic: cleanTitle } : null;
       setJournals((prev) =>
-        prev.map((j) => (j.id === id ? { ...j, topic: cleanTitle } : j))
+        prev.map((j) => (j.id === id && updated ? updated : j))
       );
+      if (updated) {
+        persistJournalToCloud(updated, currentUser?.isDemo).catch(console.error);
+      }
     } else if (category === 'attempts') {
+      const target = attempts.find((a) => a.id === id);
+      const updated = target ? { ...target, examTitle: cleanTitle } : null;
       setAttempts((prev) =>
-        prev.map((a) => (a.id === id ? { ...a, examTitle: cleanTitle } : a))
+        prev.map((a) => (a.id === id && updated ? updated : a))
       );
+      if (updated) {
+        persistAttemptToCloud(updated, currentUser?.isDemo).catch(console.error);
+      }
     }
   };
 

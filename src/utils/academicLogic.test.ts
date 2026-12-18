@@ -2118,4 +2118,86 @@ test('resolveAuthoritativeGoogleProfile applies registrationPreset for Vercel/cl
   assert.match(closedMsg, /ditutup/);
 });
 
+import type { UserProfile } from '../types';
+import { findSchoolByNpsnOrCode, resolveAuthoritativeCloudUsers } from './persistenceLogic';
+
+test('findSchoolByNpsnOrCode matches registered schools by NPSN, formatted NPSN, schoolCode, or canonical ID', () => {
+  const catalog: School[] = [
+    {
+      id: 'sch-npsn-20201699',
+      name: 'SD NEGERI KEDUNG WARINGIN 02',
+      npsn: '20201699',
+      schoolCode: '20201699',
+      educationLevel: 'SD',
+      regencyHeader: 'DINAS PENDIDIKAN',
+      address: 'Jl. Kedung Waringin',
+      principalName: 'Kepsek',
+      principalNip: '-',
+      academicYear: '2026/2027',
+      semester: 'Ganjil',
+      status: 'active',
+    },
+    {
+      id: 'sch-npsn-20219901',
+      name: 'SMP Contoh Nusantara 1',
+      npsn: '20219901',
+      schoolCode: 'SMP-202601',
+      educationLevel: 'SMP',
+      regencyHeader: 'DINAS PENDIDIKAN',
+      address: 'Jl. Pendidikan',
+      principalName: 'Kepsek',
+      principalNip: '-',
+      academicYear: '2026/2027',
+      semester: 'Ganjil',
+      status: 'active',
+    },
+  ];
+
+  assert.equal(findSchoolByNpsnOrCode(catalog, '20201699')?.id, 'sch-npsn-20201699');
+  assert.equal(findSchoolByNpsnOrCode(catalog, ' 2020-1699 ')?.id, 'sch-npsn-20201699');
+  assert.equal(findSchoolByNpsnOrCode(catalog, 'sch-npsn-20201699')?.id, 'sch-npsn-20201699');
+  assert.equal(findSchoolByNpsnOrCode(catalog, 'smp-202601')?.id, 'sch-npsn-20219901');
+  assert.equal(findSchoolByNpsnOrCode(catalog, '20299999'), null);
+  assert.equal(findSchoolByNpsnOrCode(catalog, '   '), null);
+});
+
+test('resolveAuthoritativeCloudUsers keeps Firestore users and current admin without resurrecting deleted accounts', () => {
+  const adminProfile: UserProfile = {
+    uid: 'uid-admin-cloud',
+    username: 'mimpioriza',
+    displayName: 'Admin Utama',
+    email: 'mimpioriza@gmail.com',
+    role: 'admin',
+    schoolId: 'ALL',
+    schoolName: '',
+    nipOrNisn: 'ADM',
+    subject: 'Admin',
+    status: 'active',
+  };
+  const guruRemaining: UserProfile = {
+    uid: 'uid-guru-1',
+    username: 'guru_a',
+    displayName: 'Guru A',
+    email: 'gurua@sd.id',
+    role: 'guru',
+    schoolId: 'sch-npsn-20201699',
+    schoolName: 'SD NEGERI KEDUNG WARINGIN 02',
+    nipOrNisn: '123',
+    subject: 'Wali Kelas',
+    status: 'active',
+  };
+
+  // Deleted user 'uid-deleted' is absent from cloudUsers -> stays absent
+  const resolved = resolveAuthoritativeCloudUsers([guruRemaining], adminProfile);
+  assert.equal(resolved.length, 2);
+  assert.equal(resolved.some((u) => u.uid === 'uid-admin-cloud'), true);
+  assert.equal(resolved.some((u) => u.uid === 'uid-guru-1'), true);
+  assert.equal(resolved.some((u) => u.uid === 'uid-deleted'), false);
+
+  // When adminProfile is already in cloudUsers, do not duplicate it
+  const deduped = resolveAuthoritativeCloudUsers([guruRemaining, adminProfile], adminProfile);
+  assert.equal(deduped.length, 2);
+});
+
+
 
