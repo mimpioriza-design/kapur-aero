@@ -23,9 +23,11 @@ export interface AuthLoginResponse {
 
 export class AuthRequestError extends Error {
   actualRole?: UserRole;
-  constructor(message: string, actualRole?: UserRole) {
+  status?: number;
+  constructor(message: string, actualRole?: UserRole, status?: number) {
     super(message);
     this.actualRole = actualRole;
+    this.status = status;
   }
 }
 
@@ -33,7 +35,18 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
   const data = (await res.json().catch(() => ({}))) as { error?: string; actualRole?: UserRole };
   if (!res.ok) {
-    throw new AuthRequestError(data.error || `Permintaan gagal (${res.status})`, data.actualRole);
+    if (res.status === 404 && url.startsWith('/api/auth/')) {
+      throw new AuthRequestError(
+        'Login username/password tidak tersedia di hosting statis (seperti Vercel). Gunakan tombol "Masuk dengan Akun Google (Cloud)" di bawah agar akun dan data sekolah tersinkron di semua perangkat.',
+        undefined,
+        404
+      );
+    }
+    throw new AuthRequestError(
+      data.error || `Permintaan gagal (${res.status})`,
+      data.actualRole,
+      res.status
+    );
   }
   return data as T;
 }

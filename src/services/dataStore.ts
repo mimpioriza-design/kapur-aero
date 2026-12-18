@@ -147,6 +147,89 @@ function toSafeFirestoreId(raw: string): string {
   return cleaned || `doc-${Date.now()}`;
 }
 
+/**
+ * Loads the non-PII public school catalog directly from Firestore before sign-in
+ * so users on any laptop, phone, or static Vercel deployment immediately see all registered NPSN schools.
+ */
+export async function fetchPublicSchoolsFromCloud(): Promise<School[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'publicSchools'), where('status', '==', 'active'), limit(80))
+    );
+    if (snap.empty) return [];
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        name: String(data.name || 'Sekolah'),
+        npsn: String(data.npsn || ''),
+        schoolCode: String(data.schoolCode || data.npsn || ''),
+        educationLevel: data.educationLevel as School['educationLevel'],
+        regencyHeader: 'DINAS PENDIDIKAN',
+        address: '-',
+        principalName: '-',
+        principalNip: '-',
+        academicYear: String(data.academicYear || '2026/2027'),
+        semester: data.semester === 'Genap' ? 'Genap' : 'Ganjil',
+        status: data.status === 'inactive' ? 'inactive' : 'active',
+      };
+    });
+  } catch (error) {
+    console.warn('Public school catalog lookup warning:', error);
+    return [];
+  }
+}
+
+export async function persistPublicSchoolSummaryToCloud(
+  school: School,
+  isDemo?: boolean
+): Promise<void> {
+  if (!auth.currentUser || isDemo) return;
+  const safeId = toSafeFirestoreId(school.id);
+  try {
+    const ref = doc(db, 'publicSchools', safeId);
+    const snap = await getDoc(ref);
+    const payload = stripUndefinedDeep({
+      name: (school.name || 'Sekolah').slice(0, 140),
+      npsn: (school.npsn || '00000').padEnd(5, '0').slice(0, 20),
+      schoolCode: (school.schoolCode || school.npsn || 'SCH1').padEnd(4, '0').slice(0, 24),
+      ...(school.educationLevel ? { educationLevel: school.educationLevel } : {}),
+      academicYear: (school.academicYear || '2026/2027').slice(0, 20),
+      semester: school.semester === 'Genap' ? 'Genap' : 'Ganjil',
+      status: school.status === 'inactive' ? 'inactive' : 'active',
+      updatedAt: serverTimestamp(),
+    });
+    if (snap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    console.warn('Public school catalog sync warning:', error);
+  }
+}
+
+export async function backfillPublicSchoolsCatalog(
+  schoolsToSync: School[],
+  options: { isAdmin: boolean; activeSchoolId?: string; isDemo?: boolean }
+): Promise<void> {
+  if (!auth.currentUser || options.isDemo || schoolsToSync.length === 0) return;
+  const targets = options.isAdmin
+    ? schoolsToSync.filter((s) => s.status !== 'inactive')
+    : schoolsToSync.filter((s) => s.id === options.activeSchoolId && s.status !== 'inactive');
+
+  for (const sch of targets.slice(0, 30)) {
+    try {
+      await persistSchoolToCloud(sch, false);
+    } catch {
+      // Skip schools this user does not own
+    }
+  }
+}
+
 export async function fetchUserProfileFromCloud(uid: string): Promise<UserProfile | null> {
   if (!auth.currentUser) return null;
   const path = `users/${uid}`;
@@ -466,6 +549,7 @@ export async function persistSchoolToCloud(school: School, isDemo?: boolean): Pr
         createdAt: serverTimestamp(),
       });
     }
+    await persistPublicSchoolSummaryToCloud(school, isDemo);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -727,6 +811,9 @@ export async function deleteCloudDoc(colName: string, id: string, isDemo?: boole
   const path = `${colName}/${safeId}`;
   try {
     await deleteDoc(doc(db, colName, safeId));
+    if (colName === 'schools') {
+      await deleteDoc(doc(db, 'publicSchools', safeId)).catch(() => {});
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

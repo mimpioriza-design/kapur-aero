@@ -1,4 +1,4 @@
-import type { School, UserProfile, UserRole } from '../types';
+import type { School, TeacherAssignmentType, UserProfile, UserRole } from '../types';
 
 /**
  * Merges two entity arrays keyed by `id` without wiping out unsynced local records.
@@ -139,11 +139,42 @@ export interface GoogleAccountIdentity {
   photoURL?: string | null;
 }
 
+export interface GoogleRegistrationPreset {
+  role: UserRole;
+  teacherType?: TeacherAssignmentType;
+  schoolId: string;
+  schoolName: string;
+  displayName?: string;
+  nipOrNisn?: string;
+  subject?: string;
+}
+
+/**
+ * Formats Firebase Auth client errors (especially `auth/unauthorized-domain` on Vercel/custom hosts)
+ * into clear, actionable Indonesian messages.
+ */
+export function formatFirebaseAuthError(error: unknown, hostname?: string): string {
+  const raw = error instanceof Error ? error.message : String(error || '');
+  if (raw.includes('auth/unauthorized-domain')) {
+    const hostLabel = hostname || 'domain ini';
+    return `Domain "${hostLabel}" belum diizinkan untuk Login Google di Firebase. Buka Firebase Console → Authentication → Settings → Authorized domains, lalu tambahkan "${hostLabel}".`;
+  }
+  if (raw.includes('auth/popup-closed-by-user')) {
+    return 'Jendela login Google ditutup sebelum selesai. Silakan klik tombol Masuk dengan Google kembali.';
+  }
+  if (raw.includes('auth/popup-blocked')) {
+    return 'Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini lalu coba kembali.';
+  }
+  return raw ? `Gagal masuk dengan Google: ${raw}` : 'Gagal masuk dengan Google.';
+}
+
 /**
  * Resolves the authoritative profile when a user signs in with Google (Firebase Auth).
  * Priority for non-admin users:
  *   1. Existing Firestore `users/{uid}` document (`cloudProfile`) — survives server restarts & Vercel deploys.
- *   2. Server session profile (`serverProfile`) — only when `cloudProfile` is not yet stored in Firestore.
+ *      If an explicit `registrationPreset` was submitted from "Daftar Baru", safe mutable fields
+ *      (schoolId, schoolName, teacherType, nipOrNisn, subject, displayName) are updated while keeping `role` immutable.
+ *   2. Explicit `registrationPreset` or server session profile (`serverProfile`) — when `cloudProfile` does not exist yet.
  *   3. Fresh profile constructed from Google identity + selected non-admin role.
  * Never allows non-bootstrapped accounts to escalate to `admin`.
  */
@@ -152,18 +183,29 @@ export function resolveAuthoritativeGoogleProfile(params: {
   cloudProfile: UserProfile | null;
   serverProfile: UserProfile | null;
   preferredRole?: UserRole;
+  registrationPreset?: GoogleRegistrationPreset | null;
   defaultSchool: School;
   bootstrappedAdminEmail: string;
 }): { profile: UserProfile; shouldPersistToCloud: boolean } {
-  const { fbUser, cloudProfile, serverProfile, preferredRole, defaultSchool, bootstrappedAdminEmail } =
-    params;
+  const {
+    fbUser,
+    cloudProfile,
+    serverProfile,
+    preferredRole,
+    registrationPreset,
+    defaultSchool,
+    bootstrappedAdminEmail,
+  } = params;
   const emailLower = (fbUser.email || '').trim().toLowerCase();
   const isBootAdmin =
     Boolean(emailLower) && emailLower === bootstrappedAdminEmail.trim().toLowerCase();
 
+  const rawRequestedRole = registrationPreset?.role || preferredRole;
   const safePreferredRole: UserRole =
-    preferredRole === 'kepala_sekolah' || preferredRole === 'siswa' || preferredRole === 'guru'
-      ? preferredRole
+    rawRequestedRole === 'kepala_sekolah' ||
+    rawRequestedRole === 'siswa' ||
+    rawRequestedRole === 'guru'
+      ? rawRequestedRole
       : 'guru';
 
   const usernameFallback =
@@ -199,42 +241,64 @@ export function resolveAuthoritativeGoogleProfile(params: {
       cloudProfile.role === 'guru'
         ? cloudProfile.role
         : safePreferredRole;
+    const presetSchoolId =
+      registrationPreset?.schoolId && registrationPreset.schoolId !== 'ALL'
+        ? registrationPreset.schoolId
+        : '';
     const resolvedSchoolId =
-      cloudProfile.schoolId && cloudProfile.schoolId !== 'ALL'
+      presetSchoolId ||
+      (cloudProfile.schoolId && cloudProfile.schoolId !== 'ALL'
         ? cloudProfile.schoolId
         : serverProfile?.schoolId && serverProfile.schoolId !== 'ALL'
           ? serverProfile.schoolId
-          : defaultSchool.id;
+          : defaultSchool.id);
     const resolvedSchoolName =
-      cloudProfile.schoolName || serverProfile?.schoolName || defaultSchool.name;
+      (presetSchoolId ? registrationPreset?.schoolName : '') ||
+      cloudProfile.schoolName ||
+      serverProfile?.schoolName ||
+      defaultSchool.name;
     const profile: UserProfile = {
       ...cloudProfile,
       uid: fbUser.uid,
       email: fbUser.email || cloudProfile.email || '',
-      displayName: cloudProfile.displayName || fbUser.displayName || usernameFallback,
+      displayName:
+        registrationPreset?.displayName?.trim() ||
+        cloudProfile.displayName ||
+        fbUser.displayName ||
+        usernameFallback,
       username: cloudProfile.username || usernameFallback,
       role: safeRole,
       schoolId: resolvedSchoolId,
       schoolName: resolvedSchoolName,
+      nipOrNisn: registrationPreset?.nipOrNisn?.trim() || cloudProfile.nipOrNisn || '-',
+      subject: registrationPreset?.subject?.trim() || cloudProfile.subject || 'Umum',
+      teacherType: registrationPreset?.teacherType || cloudProfile.teacherType,
       status: cloudProfile.status === 'inactive' ? 'inactive' : 'active',
       avatarUrl: cloudProfile.avatarUrl || serverProfile?.avatarUrl || fbUser.photoURL || undefined,
       isDemo: false,
     };
     const shouldPersistToCloud =
-      cloudProfile.role === 'admin' || cloudProfile.schoolId === 'ALL' || !cloudProfile.schoolId;
+      Boolean(registrationPreset) ||
+      cloudProfile.role === 'admin' ||
+      cloudProfile.schoolId === 'ALL' ||
+      !cloudProfile.schoolId;
     return { profile, shouldPersistToCloud };
   }
 
-  // No cloudProfile yet — initialize from serverProfile (if matched) or fresh identity, and persist to Firestore
+  // No cloudProfile yet — initialize from registrationPreset / serverProfile / fresh identity, and persist to Firestore
   const source = serverProfile;
-  const rawRole = source?.role;
+  const rawRole = registrationPreset?.role || source?.role;
   const safeRole: UserRole =
     rawRole === 'kepala_sekolah' || rawRole === 'siswa' || rawRole === 'guru'
       ? rawRole
       : safePreferredRole;
   const resolvedSchoolId =
-    source?.schoolId && source.schoolId !== 'ALL' ? source.schoolId : defaultSchool.id;
-  const resolvedSchoolName = source?.schoolName || defaultSchool.name;
+    (registrationPreset?.schoolId && registrationPreset.schoolId !== 'ALL'
+      ? registrationPreset.schoolId
+      : '') ||
+    (source?.schoolId && source.schoolId !== 'ALL' ? source.schoolId : defaultSchool.id);
+  const resolvedSchoolName =
+    registrationPreset?.schoolName || source?.schoolName || defaultSchool.name;
   const defaultSubject =
     safeRole === 'kepala_sekolah'
       ? 'Kepala Sekolah'
@@ -245,14 +309,18 @@ export function resolveAuthoritativeGoogleProfile(params: {
   const profile: UserProfile = {
     uid: fbUser.uid,
     username: source?.username || usernameFallback,
-    displayName: source?.displayName || fbUser.displayName || usernameFallback,
+    displayName:
+      registrationPreset?.displayName?.trim() ||
+      source?.displayName ||
+      fbUser.displayName ||
+      usernameFallback,
     email: fbUser.email || source?.email || '',
     role: safeRole,
     schoolId: resolvedSchoolId,
     schoolName: resolvedSchoolName,
-    nipOrNisn: source?.nipOrNisn || '-',
-    subject: source?.subject || defaultSubject,
-    teacherType: source?.teacherType,
+    nipOrNisn: registrationPreset?.nipOrNisn?.trim() || source?.nipOrNisn || '-',
+    subject: registrationPreset?.subject?.trim() || source?.subject || defaultSubject,
+    teacherType: registrationPreset?.teacherType || source?.teacherType,
     status: 'active',
     avatarUrl: source?.avatarUrl || fbUser.photoURL || undefined,
     isDemo: false,

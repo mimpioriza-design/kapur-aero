@@ -84,6 +84,20 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPublicSchool(data) {
+      return data.keys().hasAll(['name', 'npsn', 'schoolCode', 'academicYear', 'semester', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'npsn', 'schoolCode', 'educationLevel', 'academicYear', 'semester', 'status', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 3 && data.name.size() <= 140
+        && data.npsn is string && data.npsn.size() >= 5 && data.npsn.size() <= 20
+        && data.schoolCode is string && data.schoolCode.size() >= 4 && data.schoolCode.size() <= 24
+        && (!('educationLevel' in data) || data.educationLevel in ['SD', 'SMP', 'SMA', 'SMK'])
+        && data.academicYear is string && data.academicYear.size() <= 20
+        && data.semester in ['Ganjil', 'Genap']
+        && data.status in ['active', 'inactive']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'schoolId', 'schoolName', 'nipOrNisn', 'subject', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'username', 'displayName', 'email', 'role', 'schoolId', 'schoolName', 'nipOrNisn', 'subject', 'teacherType', 'status', 'createdAt', 'updatedAt'])
@@ -270,6 +284,32 @@ service cloud.firestore {
           ((isSchoolEducator(schoolId) || ('ownerId' in existing() && existing().ownerId == request.auth.uid))
             && (!('ownerId' in existing()) || incoming().ownerId == existing().ownerId)
             && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'npsn', 'schoolCode', 'educationLevel', 'regencyHeader', 'address', 'principalName', 'principalNip', 'academicYear', 'semester', 'activeGradingPeriod', 'gradingDeadline', 'status', 'updatedAt']))
+        );
+      allow delete: if isValidId(schoolId) && isAdmin();
+    }
+
+    // 2b. Split non-PII public school catalog (readable before sign-in so users on any laptop/device see all registered NPSN schools)
+    match /publicSchools/{schoolId} {
+      allow get: if isValidId(schoolId) && (existing().status == 'active' || isAdmin());
+      allow list: if existing().status == 'active' || isAdmin();
+      allow create: if isVerifiedUser() && isValidId(schoolId) && isValidPublicSchool(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          isSchoolEducator(schoolId) ||
+          (exists(/databases/$(database)/documents/schools/$(schoolId))
+            && get(/databases/$(database)/documents/schools/$(schoolId)).data.ownerId == request.auth.uid)
+        );
+      allow update: if isVerifiedUser() && isValidId(schoolId) && isValidPublicSchool(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          ((isSchoolEducator(schoolId) ||
+            (exists(/databases/$(database)/documents/schools/$(schoolId))
+              && get(/databases/$(database)/documents/schools/$(schoolId)).data.ownerId == request.auth.uid))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'npsn', 'schoolCode', 'educationLevel', 'academicYear', 'semester', 'status', 'updatedAt']))
         );
       allow delete: if isValidId(schoolId) && isAdmin();
     }

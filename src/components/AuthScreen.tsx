@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   Building2,
@@ -37,6 +37,7 @@ interface AuthScreenProps {
   schools: School[];
   exams: ExamPackage[];
   needsAdminSetup: boolean;
+  backendAuthAvailable: boolean;
   pendingCount: number;
   googleLoading: boolean;
   authLoading: boolean;
@@ -46,6 +47,17 @@ interface AuthScreenProps {
   onClaimAdmin: (password: string) => Promise<void>;
   onUsernameLogin: (username: string, password: string, role: UserRole) => Promise<void>;
   onGoogleLogin: (preferredRole?: UserRole) => void;
+  onGoogleRegister: (payload: {
+    displayName?: string;
+    role: UserRole;
+    schoolId: string;
+    schoolCodeOrNpsn?: string;
+    schoolName?: string;
+    educationLevel?: EducationLevel;
+    nipOrNisn: string;
+    subject: string;
+    teacherType?: TeacherAssignmentType;
+  }) => void;
   onRegisterAccount: (payload: {
     username: string;
     password: string;
@@ -81,6 +93,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   schools,
   exams,
   needsAdminSetup,
+  backendAuthAvailable,
   pendingCount,
   googleLoading,
   authLoading,
@@ -90,6 +103,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onClaimAdmin,
   onUsernameLogin,
   onGoogleLogin,
+  onGoogleRegister,
   onRegisterAccount,
   onQuickStudentCbt,
 }) => {
@@ -138,6 +152,41 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   }, [regSchoolCodeInput, schools]);
 
   const isNewSchoolCode = regSchoolCodeInput.trim().length >= 3 && !matchedSchoolByCode;
+
+  useEffect(() => {
+    if (schools.length > 0 && !schools.some((s) => s.id === regSchoolId)) {
+      setRegSchoolId(schools[0].id);
+    }
+  }, [schools, regSchoolId]);
+
+  const handleGoogleRegisterClick = () => {
+    setRegError('');
+    const cleanCode = regSchoolCodeInput.trim().toUpperCase();
+    if (cleanCode && cleanCode.length < 3) {
+      setRegError('Kode sekolah / NPSN minimal 3 karakter.');
+      return;
+    }
+    const resolvedSchoolId = matchedSchoolByCode?.id || regSchoolId;
+    if (!cleanCode && !resolvedSchoolId) {
+      setRegError('Pilih sekolah dari daftar atau masukkan Kode Sekolah / NPSN Anda.');
+      return;
+    }
+    const mapped = resolveJabatanMapping(regJabatanKey);
+    const detail = regJabatanDetail.trim();
+    const subjectLabel = detail ? `${regJabatanKey} — ${detail}` : regJabatanKey;
+
+    onGoogleRegister({
+      displayName: regName.trim() || undefined,
+      role: mapped.role,
+      schoolId: resolvedSchoolId,
+      schoolCodeOrNpsn: cleanCode || undefined,
+      schoolName: isNewSchoolCode ? regNewSchoolName.trim() || undefined : matchedSchoolByCode?.name,
+      educationLevel: isNewSchoolCode ? regNewSchoolLevel : matchedSchoolByCode?.educationLevel,
+      nipOrNisn: regNip.trim() || '-',
+      subject: subjectLabel,
+      teacherType: mapped.teacherType,
+    });
+  };
 
   const handleClaimAdminSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -446,7 +495,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                           Masuk sebagai {ROLE_DISPLAY[selectedRole]}
                         </h2>
                         <p className="text-xs text-[#5d6b62] mt-1">
-                          Pilih peran Anda lalu masukkan username dan kata sandi akun yang telah aktif.
+                          {backendAuthAvailable
+                            ? 'Pilih peran Anda lalu masukkan username dan kata sandi akun yang telah aktif.'
+                            : 'Pilih peran Anda lalu masuk dengan Akun Google agar data sekolah tersinkron di semua perangkat.'}
                         </p>
                       </div>
 
@@ -519,87 +570,172 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         </div>
                       )}
 
-                      <form onSubmit={handleLoginSubmit} className="space-y-3.5">
-                        <div className="space-y-1">
-                          <label htmlFor="login-username" className="block text-xs font-semibold text-[#3f4e45]">
-                            Username atau Email
-                          </label>
-                          <div className="relative">
-                            <User className="w-4 h-4 text-[#7c8c82] absolute left-3 top-1/2 -translate-y-1/2" />
-                            <input
-                              id="login-username"
-                              type="text"
-                              required
-                              autoComplete="username"
-                              value={loginUsername}
-                              onChange={(e) => setLoginUsername(e.target.value)}
-                              placeholder={`Masukkan username ${ROLE_DISPLAY[selectedRole]}`}
-                              className="vista-input w-full pl-9 pr-3 py-2.5 rounded-xl text-sm"
-                            />
-                          </div>
+                      {!backendAuthAvailable ? (
+                        <div className="space-y-3">
+                          <button
+                            type="button"
+                            disabled={googleLoading}
+                            data-testid="google-cloud-primary-btn"
+                            onClick={() => onGoogleLogin(selectedRole)}
+                            className="w-full vista-btn-primary py-3 px-4 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                          >
+                            <LogIn className="w-4 h-4 text-[#a3e635]" />
+                            <span>
+                              {googleLoading
+                                ? 'Menghubungkan ke Google...'
+                                : `Masuk dengan Akun Google (${ROLE_DISPLAY[selectedRole]})`}
+                            </span>
+                          </button>
+                          <p className="text-[11px] text-[#5d6b62] leading-relaxed bg-[#f4faec] border border-[#d6e8bf] rounded-xl px-3 py-2">
+                            Mode Cloud lintas perangkat aktif. Gunakan <strong>Akun Google</strong> agar data sekolah, siswa, dan nilai Anda selalu terbuka di laptop atau HP mana pun.
+                          </p>
+                          <details className="rounded-xl border border-[#e5ede7] bg-[#f9fbfa] px-3 py-2 text-xs text-[#5d6b62]">
+                            <summary className="cursor-pointer font-semibold text-[#3f4e45] select-none">
+                              Login username &amp; kata sandi (khusus server lokal)
+                            </summary>
+                            <form onSubmit={handleLoginSubmit} className="space-y-3 pt-3">
+                              <div className="space-y-1">
+                                <label htmlFor="login-username" className="block text-xs font-semibold text-[#3f4e45]">
+                                  Username atau Email
+                                </label>
+                                <div className="relative">
+                                  <User className="w-4 h-4 text-[#7c8c82] absolute left-3 top-1/2 -translate-y-1/2" />
+                                  <input
+                                    id="login-username"
+                                    type="text"
+                                    required
+                                    autoComplete="username"
+                                    value={loginUsername}
+                                    onChange={(e) => setLoginUsername(e.target.value)}
+                                    placeholder={`Masukkan username ${ROLE_DISPLAY[selectedRole]}`}
+                                    className="vista-input w-full pl-9 pr-3 py-2 rounded-xl text-sm"
+                                  />
+                                </div>
+                              </div>
+                              <div className="space-y-1">
+                                <label htmlFor="login-password" className="block text-xs font-semibold text-[#3f4e45]">
+                                  Kata Sandi
+                                </label>
+                                <div className="relative">
+                                  <Lock className="w-4 h-4 text-[#7c8c82] absolute left-3 top-1/2 -translate-y-1/2" />
+                                  <input
+                                    id="login-password"
+                                    type={showLoginPass ? 'text' : 'password'}
+                                    required
+                                    autoComplete="current-password"
+                                    value={loginPassword}
+                                    onFocus={() => setPasswordFocused(true)}
+                                    onBlur={() => setPasswordFocused(false)}
+                                    onChange={(e) => setLoginPassword(e.target.value)}
+                                    placeholder="Masukkan kata sandi akun"
+                                    className="vista-input w-full pl-9 pr-10 py-2 rounded-xl text-sm"
+                                  />
+                                  <button
+                                    type="button"
+                                    aria-label={showLoginPass ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
+                                    onClick={() => setShowLoginPass((prev) => !prev)}
+                                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#7c8c82] hover:text-[#18201b] cursor-pointer"
+                                  >
+                                    {showLoginPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                  </button>
+                                </div>
+                              </div>
+                              <button
+                                type="submit"
+                                disabled={authLoading}
+                                className="w-full vista-btn-secondary py-2 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                              >
+                                <LogIn className="w-3.5 h-3.5 text-[#4d7c0f]" />
+                                <span>{authLoading ? 'Memverifikasi...' : `Masuk sebagai ${ROLE_DISPLAY[selectedRole]}`}</span>
+                              </button>
+                            </form>
+                          </details>
                         </div>
+                      ) : (
+                        <>
+                          <form onSubmit={handleLoginSubmit} className="space-y-3.5">
+                            <div className="space-y-1">
+                              <label htmlFor="login-username" className="block text-xs font-semibold text-[#3f4e45]">
+                                Username atau Email
+                              </label>
+                              <div className="relative">
+                                <User className="w-4 h-4 text-[#7c8c82] absolute left-3 top-1/2 -translate-y-1/2" />
+                                <input
+                                  id="login-username"
+                                  type="text"
+                                  required
+                                  autoComplete="username"
+                                  value={loginUsername}
+                                  onChange={(e) => setLoginUsername(e.target.value)}
+                                  placeholder={`Masukkan username ${ROLE_DISPLAY[selectedRole]}`}
+                                  className="vista-input w-full pl-9 pr-3 py-2.5 rounded-xl text-sm"
+                                />
+                              </div>
+                            </div>
 
-                        <div className="space-y-1">
-                          <label htmlFor="login-password" className="block text-xs font-semibold text-[#3f4e45]">
-                            Kata Sandi
-                          </label>
-                          <div className="relative">
-                            <Lock className="w-4 h-4 text-[#7c8c82] absolute left-3 top-1/2 -translate-y-1/2" />
-                            <input
-                              id="login-password"
-                              type={showLoginPass ? 'text' : 'password'}
-                              required
-                              autoComplete="current-password"
-                              value={loginPassword}
-                              onFocus={() => setPasswordFocused(true)}
-                              onBlur={() => setPasswordFocused(false)}
-                              onChange={(e) => setLoginPassword(e.target.value)}
-                              placeholder="Masukkan kata sandi akun"
-                              className="vista-input w-full pl-9 pr-10 py-2.5 rounded-xl text-sm"
-                            />
+                            <div className="space-y-1">
+                              <label htmlFor="login-password" className="block text-xs font-semibold text-[#3f4e45]">
+                                Kata Sandi
+                              </label>
+                              <div className="relative">
+                                <Lock className="w-4 h-4 text-[#7c8c82] absolute left-3 top-1/2 -translate-y-1/2" />
+                                <input
+                                  id="login-password"
+                                  type={showLoginPass ? 'text' : 'password'}
+                                  required
+                                  autoComplete="current-password"
+                                  value={loginPassword}
+                                  onFocus={() => setPasswordFocused(true)}
+                                  onBlur={() => setPasswordFocused(false)}
+                                  onChange={(e) => setLoginPassword(e.target.value)}
+                                  placeholder="Masukkan kata sandi akun"
+                                  className="vista-input w-full pl-9 pr-10 py-2.5 rounded-xl text-sm"
+                                />
+                                <button
+                                  type="button"
+                                  aria-label={showLoginPass ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
+                                  onClick={() => setShowLoginPass((prev) => !prev)}
+                                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#7c8c82] hover:text-[#18201b] cursor-pointer"
+                                >
+                                  {showLoginPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                </button>
+                              </div>
+                            </div>
+
                             <button
-                              type="button"
-                              aria-label={showLoginPass ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
-                              onClick={() => setShowLoginPass((prev) => !prev)}
-                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#7c8c82] hover:text-[#18201b] cursor-pointer"
+                              type="submit"
+                              disabled={authLoading}
+                              className="w-full vista-btn-primary py-2.5 px-4 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                             >
-                              {showLoginPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                              <LogIn className="w-4 h-4 text-[#a3e635]" />
+                              <span>
+                                {authLoading ? 'Memverifikasi Akun...' : `Masuk sebagai ${ROLE_DISPLAY[selectedRole]}`}
+                              </span>
                             </button>
+                          </form>
+
+                          <div className="relative py-0.5">
+                            <div className="absolute inset-0 flex items-center">
+                              <div className="w-full border-t border-[#e5ede7]" />
+                            </div>
+                            <div className="relative flex justify-center">
+                              <span className="bg-white px-3 text-xs text-[#6f7d74]">Atau sinkronisasi Google</span>
+                            </div>
                           </div>
-                        </div>
 
-                        <button
-                          type="submit"
-                          disabled={authLoading}
-                          className="w-full vista-btn-primary py-2.5 px-4 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                        >
-                          <LogIn className="w-4 h-4 text-[#a3e635]" />
-                          <span>
-                            {authLoading ? 'Memverifikasi Akun...' : `Masuk sebagai ${ROLE_DISPLAY[selectedRole]}`}
-                          </span>
-                        </button>
-                      </form>
-
-                      <div className="relative py-0.5">
-                        <div className="absolute inset-0 flex items-center">
-                          <div className="w-full border-t border-[#e5ede7]" />
-                        </div>
-                        <div className="relative flex justify-center">
-                          <span className="bg-white px-3 text-xs text-[#6f7d74]">Atau sinkronisasi Google</span>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        disabled={googleLoading}
-                        onClick={() => onGoogleLogin(selectedRole)}
-                        className="w-full vista-btn-secondary py-2.5 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                      >
-                        <LogIn className="w-3.5 h-3.5 text-[#4d7c0f]" />
-                        <span>
-                          {googleLoading ? 'Menghubungkan ke Google...' : 'Masuk dengan Akun Google (Cloud)'}
-                        </span>
-                      </button>
+                          <button
+                            type="button"
+                            disabled={googleLoading}
+                            onClick={() => onGoogleLogin(selectedRole)}
+                            className="w-full vista-btn-secondary py-2.5 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                          >
+                            <LogIn className="w-3.5 h-3.5 text-[#4d7c0f]" />
+                            <span>
+                              {googleLoading ? 'Menghubungkan ke Google...' : 'Masuk dengan Akun Google (Cloud)'}
+                            </span>
+                          </button>
+                        </>
+                      )}
 
                       <div className="pt-2 border-t border-[#e5ede7] flex items-center justify-between text-xs text-[#5d6b62]">
                         <span>Belum punya akun sekolah?</span>
@@ -633,39 +769,41 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div className="space-y-1">
-                      <label htmlFor="reg-username" className="block text-xs font-semibold text-[#3f4e45]">
-                        Username Login
-                      </label>
-                      <input
-                        id="reg-username"
-                        type="text"
-                        required
-                        value={regUsername}
-                        onChange={(e) => setRegUsername(e.target.value)}
-                        placeholder="Buat username unik"
-                        className="vista-input w-full px-3 py-2 rounded-lg text-sm font-mono"
-                      />
+                  {backendAuthAvailable && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="space-y-1">
+                        <label htmlFor="reg-username" className="block text-xs font-semibold text-[#3f4e45]">
+                          Username Login
+                        </label>
+                        <input
+                          id="reg-username"
+                          type="text"
+                          required={backendAuthAvailable}
+                          value={regUsername}
+                          onChange={(e) => setRegUsername(e.target.value)}
+                          placeholder="Buat username unik"
+                          className="vista-input w-full px-3 py-2 rounded-lg text-sm font-mono"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label htmlFor="reg-password" className="block text-xs font-semibold text-[#3f4e45]">
+                          Kata Sandi (Min. 6 Karakter)
+                        </label>
+                        <input
+                          id="reg-password"
+                          type="password"
+                          required={backendAuthAvailable}
+                          minLength={6}
+                          value={regPassword}
+                          onChange={(e) => setRegPassword(e.target.value)}
+                          placeholder="Buat kata sandi aman"
+                          className="vista-input w-full px-3 py-2 rounded-lg text-sm"
+                        />
+                      </div>
                     </div>
-                    <div className="space-y-1">
-                      <label htmlFor="reg-password" className="block text-xs font-semibold text-[#3f4e45]">
-                        Kata Sandi (Min. 6 Karakter)
-                      </label>
-                      <input
-                        id="reg-password"
-                        type="password"
-                        required
-                        minLength={6}
-                        value={regPassword}
-                        onChange={(e) => setRegPassword(e.target.value)}
-                        placeholder="Buat kata sandi aman"
-                        className="vista-input w-full px-3 py-2 rounded-lg text-sm"
-                      />
-                    </div>
-                  </div>
+                  )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className={`grid grid-cols-1 ${backendAuthAvailable ? 'sm:grid-cols-2' : ''} gap-2.5`}>
                     <div className="space-y-1">
                       <label htmlFor="reg-name" className="block text-xs font-semibold text-[#3f4e45]">
                         Nama Lengkap &amp; Gelar
@@ -673,27 +811,29 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       <input
                         id="reg-name"
                         type="text"
-                        required
+                        required={backendAuthAvailable}
                         value={regName}
                         onChange={(e) => setRegName(e.target.value)}
                         placeholder="Contoh: Budi Hartono, S.Pd."
                         className="vista-input w-full px-3 py-2 rounded-lg text-sm"
                       />
                     </div>
-                    <div className="space-y-1">
-                      <label htmlFor="reg-email" className="block text-xs font-semibold text-[#3f4e45]">
-                        Email Sekolah / Pribadi
-                      </label>
-                      <input
-                        id="reg-email"
-                        type="email"
-                        required
-                        value={regEmail}
-                        onChange={(e) => setRegEmail(e.target.value)}
-                        placeholder="email@sekolah.sch.id"
-                        className="vista-input w-full px-3 py-2 rounded-lg text-sm"
-                      />
-                    </div>
+                    {backendAuthAvailable && (
+                      <div className="space-y-1">
+                        <label htmlFor="reg-email" className="block text-xs font-semibold text-[#3f4e45]">
+                          Email Sekolah / Pribadi
+                        </label>
+                        <input
+                          id="reg-email"
+                          type="email"
+                          required={backendAuthAvailable}
+                          value={regEmail}
+                          onChange={(e) => setRegEmail(e.target.value)}
+                          placeholder="email@sekolah.sch.id"
+                          className="vista-input w-full px-3 py-2 rounded-lg text-sm"
+                        />
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -859,22 +999,68 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     />
                   </div>
 
-                  <div className="flex items-center gap-2.5 pt-1">
-                    <button
-                      type="submit"
-                      disabled={authLoading}
-                      className="flex-1 vista-btn-primary py-2.5 px-4 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                    >
-                      <UserPlus className="w-4 h-4 text-[#a3e635]" />
-                      <span>{authLoading ? 'Mengirim Pendaftaran...' : 'Ajukan Pendaftaran (Approval Admin)'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMode('login')}
-                      className="vista-btn-secondary py-2.5 px-4 rounded-xl text-sm font-semibold cursor-pointer"
-                    >
-                      Batal
-                    </button>
+                  <div className="space-y-2 pt-1">
+                    {!backendAuthAvailable ? (
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          disabled={googleLoading}
+                          data-testid="google-cloud-register-btn"
+                          onClick={handleGoogleRegisterClick}
+                          className="flex-1 vista-btn-primary py-2.5 px-4 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                        >
+                          <UserPlus className="w-4 h-4 text-[#a3e635]" />
+                          <span>
+                            {googleLoading
+                              ? 'Menghubungkan ke Google...'
+                              : 'Daftar & Masuk dengan Google (Cloud)'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMode('login')}
+                          className="vista-btn-secondary py-2.5 px-4 rounded-xl text-sm font-semibold cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center gap-2.5">
+                          <button
+                            type="submit"
+                            disabled={authLoading}
+                            className="flex-1 vista-btn-primary py-2.5 px-4 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                          >
+                            <UserPlus className="w-4 h-4 text-[#a3e635]" />
+                            <span>
+                              {authLoading ? 'Mengirim Pendaftaran...' : 'Ajukan Pendaftaran (Approval Admin)'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMode('login')}
+                            className="vista-btn-secondary py-2.5 px-4 rounded-xl text-sm font-semibold cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={googleLoading}
+                          data-testid="google-cloud-register-btn"
+                          onClick={handleGoogleRegisterClick}
+                          className="w-full vista-btn-secondary py-2 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                        >
+                          <LogIn className="w-3.5 h-3.5 text-[#4d7c0f]" />
+                          <span>
+                            {googleLoading
+                              ? 'Menghubungkan ke Google...'
+                              : 'Daftar & Sinkron Langsung via Akun Google (Cloud)'}
+                          </span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 </form>
               )}

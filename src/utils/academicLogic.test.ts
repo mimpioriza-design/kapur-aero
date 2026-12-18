@@ -2064,3 +2064,58 @@ test('resolveAuthoritativeGoogleProfile prioritizes Firestore cloudProfile for n
   assert.equal(bootAdmin.shouldPersistToCloud, true);
 });
 
+import { formatFirebaseAuthError } from './persistenceLogic';
+
+test('resolveAuthoritativeGoogleProfile applies registrationPreset for Vercel/cloud signup and formatFirebaseAuthError guides unauthorized domains', () => {
+  const defaultSchool: School = {
+    id: 'sch-npsn-20219901',
+    name: 'SMP Contoh Nusantara 1',
+    npsn: '20219901',
+    schoolCode: 'SMP-202601',
+    educationLevel: 'SMP',
+    regencyHeader: 'DINAS',
+    address: 'Jl. Contoh',
+    principalName: 'Kepsek',
+    principalNip: '-',
+    academicYear: '2026/2027',
+    semester: 'Ganjil',
+    status: 'active',
+  };
+
+  // New Wali Kelas registering via Google Cloud on Vercel with custom NPSN school
+  const cloudSignup = resolveAuthoritativeGoogleProfile({
+    fbUser: { uid: 'uid-wali-vercel', email: 'rahman.sdn02@gmail.com', displayName: 'Rahman' },
+    cloudProfile: null,
+    serverProfile: null,
+    registrationPreset: {
+      role: 'guru',
+      teacherType: 'guru_kelas',
+      schoolId: 'sch-npsn-20201699',
+      schoolName: 'SD NEGERI KEDUNG WARINGIN 02',
+      displayName: 'Rahman, S.Pd.',
+      nipOrNisn: '19890101',
+      subject: 'Wali Kelas — Kelas VI B',
+    },
+    defaultSchool,
+    bootstrappedAdminEmail: 'mimpioriza@gmail.com',
+  });
+  assert.equal(cloudSignup.profile.role, 'guru');
+  assert.equal(cloudSignup.profile.teacherType, 'guru_kelas');
+  assert.equal(cloudSignup.profile.schoolId, 'sch-npsn-20201699');
+  assert.equal(cloudSignup.profile.schoolName, 'SD NEGERI KEDUNG WARINGIN 02');
+  assert.equal(cloudSignup.profile.displayName, 'Rahman, S.Pd.');
+  assert.equal(cloudSignup.shouldPersistToCloud, true);
+
+  // Unauthorized domain error produces clear Indonesian guidance including hostname
+  const domainMsg = formatFirebaseAuthError(
+    new Error('Firebase: Error (auth/unauthorized-domain).'),
+    'kapuraero-school.vercel.app'
+  );
+  assert.match(domainMsg, /kapuraero-school\.vercel\.app/);
+  assert.match(domainMsg, /Authorized domains/);
+
+  const closedMsg = formatFirebaseAuthError(new Error('Firebase: Error (auth/popup-closed-by-user).'));
+  assert.match(closedMsg, /ditutup/);
+});
+
+

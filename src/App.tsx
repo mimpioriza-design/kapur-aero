@@ -18,7 +18,9 @@ import {
   SEED_USERS,
 } from './data/seedData';
 import {
+  backfillPublicSchoolsCatalog,
   deleteCloudDoc,
+  fetchPublicSchoolsFromCloud,
   fetchUserProfileFromCloud,
   loadIndexedDbState,
   loadLocalState,
@@ -58,9 +60,11 @@ import {
   upsertSchoolByNpsn,
 } from './utils/academicLogic';
 import {
+  formatFirebaseAuthError,
   mergeRecordsById,
   mergeSchoolsSafely,
   resolveAuthoritativeGoogleProfile,
+  type GoogleRegistrationPreset,
 } from './utils/persistenceLogic';
 import {
   getDefaultGradeForEducationLevel,
@@ -200,6 +204,7 @@ function InnerApp() {
   const [authToken, setAuthToken] = useState<string>('');
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [needsAdminSetup, setNeedsAdminSetup] = useState<boolean>(false);
+  const [backendAuthAvailable, setBackendAuthAvailable] = useState<boolean>(true);
   const [pendingCount, setPendingCount] = useState<number>(0);
   const [authLoading, setAuthLoading] = useState<boolean>(false);
   const [googleLoading, setGoogleLoading] = useState<boolean>(false);
@@ -223,6 +228,10 @@ function InnerApp() {
 
   const idbHydratedRef = useRef(false);
   const pendingGoogleRoleRef = useRef<UserRole>('guru');
+  const pendingGoogleSetupRef = useRef<{
+    preset: GoogleRegistrationPreset;
+    newSchool?: School;
+  } | null>(null);
   const schoolsRef = useRef<School[]>(schools);
 
   useEffect(() => {
@@ -234,19 +243,37 @@ function InnerApp() {
   const refreshServerAuthStatus = async () => {
     try {
       const status = await fetchAuthStatus();
+      setBackendAuthAvailable(true);
       setNeedsAdminSetup(status.needsAdminSetup);
       setPendingCount(status.pendingCount);
       if (status.schools?.length) {
         // Never let unauthenticated seed defaults overwrite edited local schools
         setSchools((prev) => mergeSchoolLists(prev, status.schools, false));
       }
-    } catch {
-      // Server status fallback if offline
+    } catch (err) {
+      if (err instanceof AuthRequestError && err.status === 404) {
+        setBackendAuthAvailable(false);
+      }
     }
   };
 
   useEffect(() => {
     refreshServerAuthStatus();
+    // Always fetch registered NPSN schools directly from Firestore public catalog (works before login & on Vercel)
+    fetchPublicSchoolsFromCloud()
+      .then((cloudSchools) => {
+        if (cloudSchools.length > 0) {
+          setSchools((prev) => {
+            const merged = mergeSchoolLists(prev, cloudSchools, false);
+            const cloudIds = new Set(cloudSchools.map((s) => s.id));
+            return [
+              ...merged.filter((s) => cloudIds.has(s.id)),
+              ...merged.filter((s) => !cloudIds.has(s.id)),
+            ];
+          });
+        }
+      })
+      .catch(() => {});
   }, []);
 
   // Hydrate full-capacity IndexedDB snapshot on mount (recovers logos/photos & large datasets safely)
@@ -470,7 +497,9 @@ function InnerApp() {
           console.warn('Firestore profile lookup warning:', cloudProfileErr);
         }
 
-        const preferredRole = pendingGoogleRoleRef.current;
+        const pendingSetup = pendingGoogleSetupRef.current;
+        pendingGoogleSetupRef.current = null;
+        const preferredRole = pendingSetup?.preset.role || pendingGoogleRoleRef.current;
         const safeHintRole: UserRole =
           preferredRole === 'kepala_sekolah' || preferredRole === 'siswa' || preferredRole === 'guru'
             ? preferredRole
@@ -479,22 +508,40 @@ function InnerApp() {
         // 2. Exchange Firebase ID token for optional backend session, hinting cloudProfile if present
         let serverProfile: UserProfile | null = null;
         let syncedSchools = schoolsRef.current;
+        if (pendingSetup?.newSchool) {
+          syncedSchools = mergeSchoolLists(syncedSchools, [pendingSetup.newSchool], true);
+          setSchools(syncedSchools);
+          await persistSchoolToCloud(pendingSetup.newSchool, false).catch((err) => {
+            console.warn('Cloud new school create warning:', err);
+          });
+        }
         try {
           const idToken = await fbUser.getIdToken();
           const serverSession = await exchangeFirebaseSession(
             idToken,
-            cloudProfile
+            pendingSetup?.preset
               ? {
-                  role: cloudProfile.role,
-                  schoolId: cloudProfile.schoolId,
-                  schoolName: cloudProfile.schoolName,
-                  teacherType: cloudProfile.teacherType,
-                  displayName: cloudProfile.displayName,
-                  nipOrNisn: cloudProfile.nipOrNisn,
-                  subject: cloudProfile.subject,
+                  role: pendingSetup.preset.role,
+                  schoolId: pendingSetup.preset.schoolId,
+                  schoolName: pendingSetup.preset.schoolName,
+                  teacherType: pendingSetup.preset.teacherType,
+                  displayName: pendingSetup.preset.displayName,
+                  nipOrNisn: pendingSetup.preset.nipOrNisn,
+                  subject: pendingSetup.preset.subject,
                 }
-              : { role: safeHintRole }
+              : cloudProfile
+                ? {
+                    role: cloudProfile.role,
+                    schoolId: cloudProfile.schoolId,
+                    schoolName: cloudProfile.schoolName,
+                    teacherType: cloudProfile.teacherType,
+                    displayName: cloudProfile.displayName,
+                    nipOrNisn: cloudProfile.nipOrNisn,
+                    subject: cloudProfile.subject,
+                  }
+                : { role: safeHintRole }
           );
+          setBackendAuthAvailable(true);
           setAuthToken(serverSession.token);
           serverProfile = serverSession.user;
           if (serverSession.users?.length) {
@@ -506,10 +553,13 @@ function InnerApp() {
             setSchools(syncedSchools);
           }
         } catch (sessionErr) {
+          if (sessionErr instanceof AuthRequestError && sessionErr.status === 404) {
+            setBackendAuthAvailable(false);
+          }
           console.warn('Server Firebase session exchange fallback:', sessionErr);
         }
 
-        // 3. Resolve authoritative profile (Firestore cloudProfile > serverProfile > fresh identity)
+        // 3. Resolve authoritative profile (Firestore cloudProfile > registrationPreset > serverProfile > fresh identity)
         const defaultSchool = syncedSchools[0] || SEED_SCHOOLS[0];
         const { profile, shouldPersistToCloud } = resolveAuthoritativeGoogleProfile({
           fbUser: {
@@ -521,6 +571,7 @@ function InnerApp() {
           cloudProfile,
           serverProfile,
           preferredRole: safeHintRole,
+          registrationPreset: pendingSetup?.preset || null,
           defaultSchool,
           bootstrappedAdminEmail: BOOTSTRAPPED_ADMIN_EMAIL,
         });
@@ -545,6 +596,13 @@ function InnerApp() {
           syncedSchools = mergeSchoolLists(syncedSchools, cloudData.schools, true);
           setSchools(syncedSchools);
         }
+        // Backfill publicSchools catalog in Firestore so schools added earlier become visible on all other laptops
+        void backfillPublicSchoolsCatalog(syncedSchools, {
+          isAdmin: profile.role === 'admin',
+          activeSchoolId: profile.schoolId,
+          isDemo: profile.isDemo,
+        });
+
         if (cloudData.classrooms?.length) {
           setClassrooms((prev) =>
             mergeRecordsById(prev, cloudData.classrooms, { preferRemote: true })
@@ -655,6 +713,7 @@ function InnerApp() {
     setAuthError('');
     setAuthErrorActualRole(null);
     setAuthSuccess('');
+    pendingGoogleSetupRef.current = null;
     if (preferredRole) {
       pendingGoogleRoleRef.current = preferredRole;
     }
@@ -663,9 +722,74 @@ function InnerApp() {
       await signInWithGoogle();
     } catch (err) {
       setAuthError(
-        err instanceof Error
-          ? `Gagal masuk dengan Google: ${err.message}`
-          : 'Gagal masuk dengan Google.'
+        formatFirebaseAuthError(
+          err,
+          typeof window !== 'undefined' ? window.location.hostname : undefined
+        )
+      );
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  const handleGoogleRegister = async (payload: {
+    displayName?: string;
+    role: UserRole;
+    schoolId: string;
+    schoolCodeOrNpsn?: string;
+    schoolName?: string;
+    educationLevel?: EducationLevel;
+    nipOrNisn: string;
+    subject: string;
+    teacherType?: TeacherAssignmentType;
+  }) => {
+    setAuthError('');
+    setAuthErrorActualRole(null);
+    setAuthSuccess('');
+
+    let resolvedSchool: School | undefined = schools.find((s) => s.id === payload.schoolId);
+    let createdSchool: School | undefined;
+    if (payload.schoolCodeOrNpsn?.trim()) {
+      const localRes = resolveOrCreateSchoolByCode(
+        schools,
+        payload.schoolCodeOrNpsn,
+        payload.schoolId,
+        payload.schoolName,
+        payload.educationLevel
+      );
+      resolvedSchool = localRes.school;
+      if (localRes.isNew) {
+        createdSchool = localRes.school;
+      }
+    }
+    if (!resolvedSchool) {
+      resolvedSchool = schools[0] || SEED_SCHOOLS[0];
+    }
+
+    pendingGoogleRoleRef.current = payload.role;
+    pendingGoogleSetupRef.current = {
+      preset: {
+        role: payload.role,
+        teacherType: payload.teacherType,
+        schoolId: resolvedSchool.id,
+        schoolName: resolvedSchool.name,
+        displayName: payload.displayName,
+        nipOrNisn: payload.nipOrNisn,
+        subject: payload.subject,
+      },
+      newSchool: createdSchool,
+    };
+
+    setGoogleLoading(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      pendingGoogleSetupRef.current = null;
+      setAuthError(
+        formatFirebaseAuthError(
+          err,
+          typeof window !== 'undefined' ? window.location.hostname : undefined
+        )
       );
     } finally {
       setGoogleLoading(false);
@@ -1237,6 +1361,7 @@ function InnerApp() {
           schools={schools}
           exams={exams}
           needsAdminSetup={needsAdminSetup}
+          backendAuthAvailable={backendAuthAvailable}
           pendingCount={pendingCount}
           googleLoading={googleLoading}
           authLoading={authLoading}
@@ -1246,6 +1371,7 @@ function InnerApp() {
           onClaimAdmin={handleClaimAdmin}
           onUsernameLogin={handleUsernameLogin}
           onGoogleLogin={handleGoogleLogin}
+          onGoogleRegister={handleGoogleRegister}
           onRegisterAccount={handleRegisterAccount}
           onQuickStudentCbt={(studentName, studentClass, cbtCode) => {
             const target = exams.find(

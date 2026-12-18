@@ -9,6 +9,7 @@
 6. `cbtAttempts` are terminal once created (`status == 'submitted'`); only `isAdmin()` may modify or delete submitted attempts.
 7. All `allow list` rules explicitly evaluate `resource.data` (never blanket `isSignedIn()`).
 8. Every string field is bounded by `.size()`, every array is bounded by `.size()`, and every timestamp uses `request.time`.
+9. Public school selection before login uses a dedicated split collection (`publicSchools/{schoolId}`) containing zero PII (name, NPSN, schoolCode, educationLevel, academicYear, semester, status only), writable only by verified admins or the verified owner/educator of the corresponding `schools/{schoolId}` document.
 
 ## The Dirty Dozen Adversarial Payloads (All Must Return PERMISSION_DENIED)
 1. **Unauthenticated read on `/users/u1`** — missing auth token.

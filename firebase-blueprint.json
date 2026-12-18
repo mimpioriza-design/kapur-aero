@@ -34,6 +34,23 @@
       },
       "required": ["name", "npsn", "schoolCode", "regencyHeader", "address", "principalName", "principalNip", "academicYear", "semester", "status", "createdAt", "updatedAt"]
     },
+    "PublicSchoolSummary": {
+      "title": "PublicSchoolSummary",
+      "description": "Public non-PII school directory entry readable before sign-in so users on any device can select registered NPSN schools.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "npsn": { "type": "string", "minLength": 5, "maxLength": 20 },
+        "schoolCode": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "educationLevel": { "type": "string", "enum": ["SD", "SMP", "SMA", "SMK"] },
+        "academicYear": { "type": "string", "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "npsn", "schoolCode", "academicYear", "semester", "status", "createdAt", "updatedAt"]
+    },
     "UserProfile": {
       "title": "UserProfile",
       "description": "Authenticated user profile storing role, assignment type, and assigned school.",
@@ -222,6 +239,10 @@
     "/schools/{schoolId}": {
       "schema": { "$ref": "#/entities/School" },
       "description": "Multi-school directory with NPSN, education level, and Kop Surat headers."
+    },
+    "/publicSchools/{schoolId}": {
+      "schema": { "$ref": "#/entities/PublicSchoolSummary" },
+      "description": "Split non-PII public school catalog readable before login on any device."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
