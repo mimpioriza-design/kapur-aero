@@ -1,0 +1,6 @@
+{
+  "name": "KapurAero — Administrasi Guru AI & CBT",
+  "description": "Aplikasi administrasi guru satu semester berbantuan AI, pembuat soal bergambar untuk CBT dan cetak Word, serta manajemen multi-sekolah dengan tema Windows Vista Aero Glass.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

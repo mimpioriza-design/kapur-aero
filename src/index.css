@@ -1,0 +1,371 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-body: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    --canvas-mist: #e5ebe6;
+    --shell-bg: #f4f7f4;
+    --rail-charcoal: #202220;
+    --panel-white: #ffffff;
+    --panel-border: #e4ebe5;
+    --text-primary: #18201b;
+    --text-secondary: #4e5b53;
+    --text-muted: #76847b;
+    --accent-lime: #8fd13b;
+    --accent-lime-deep: #4d7c0f;
+    --accent-charcoal: #1e2420;
+  }
+
+  html,
+  body {
+    font-family: var(--font-body);
+    color: var(--text-primary);
+    background-color: var(--canvas-mist);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    color-scheme: light;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono,
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Bright Botanical Sage-Mist & Crisp White Floating Shell (Reference-Matched) */
+.vista-desktop {
+  background-color: #e4ebe5;
+  background-image:
+    radial-gradient(ellipse 68% 58% at 22% 14%, rgba(255, 255, 255, 0.85), transparent 62%),
+    radial-gradient(ellipse 56% 52% at 84% 22%, rgba(163, 214, 145, 0.24), transparent 60%),
+    radial-gradient(ellipse 54% 48% at 50% 92%, rgba(202, 218, 206, 0.55), transparent 64%);
+  background-attachment: fixed;
+}
+
+.vista-window {
+  background: #f4f7f4;
+  border: 1px solid rgba(255, 255, 255, 0.96);
+  box-shadow:
+    0 24px 64px rgba(17, 29, 22, 0.11),
+    0 4px 16px rgba(17, 29, 22, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 1);
+}
+
+.vista-titlebar {
+  background: transparent;
+  border-bottom: 1px solid #e4ebe5;
+}
+
+/* Signature Matte Charcoal Left Navigation Rail (Matches Reference) */
+.vista-sidebar {
+  background: linear-gradient(180deg, #222422 0%, #191b19 100%);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow: 0 12px 32px rgba(15, 23, 18, 0.14);
+}
+
+.vista-surface {
+  background: transparent;
+  color: #18201b;
+}
+
+.vista-panel {
+  background: #ffffff;
+  border: 1px solid #e5ece6;
+  box-shadow: 0 2px 14px rgba(17, 29, 22, 0.035);
+}
+
+/* Executive Bright Sage Hero Banner (Admin & Kepala Sekolah) */
+.eco-hero-banner {
+  background: linear-gradient(
+    122deg,
+    #d2dfd6 0%,
+    #e6efe8 46%,
+    #cedcd2 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 8px 28px rgba(24, 38, 29, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88);
+}
+
+.eco-glass-tile {
+  background: rgba(255, 255, 255, 0.62);
+  backdrop-filter: blur(14px) saturate(125%);
+  -webkit-backdrop-filter: blur(14px) saturate(125%);
+  border: 1px solid rgba(255, 255, 255, 0.86);
+  box-shadow: 0 4px 16px rgba(20, 34, 25, 0.05);
+}
+
+/* Bright Botanical Sage Portrait Hero Card (Guru & Siswa) */
+.hero-portrait-card {
+  background: linear-gradient(
+    124deg,
+    #d4e1d7 0%,
+    #ebf2ec 48%,
+    #d0ded4 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow:
+    0 10px 30px rgba(24, 38, 29, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.hero-metrics-dock {
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(18px) saturate(130%);
+  -webkit-backdrop-filter: blur(18px) saturate(130%);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 6px 20px rgba(20, 34, 25, 0.06);
+}
+
+/* High-Contrast Primary Pill CTA on Bright Hero */
+.studio-cta-white {
+  background: #1e2420;
+  color: #ffffff;
+  border: 1px solid #1e2420;
+  box-shadow: 0 6px 18px rgba(24, 34, 27, 0.18);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+}
+
+.studio-cta-white:hover:not(:disabled) {
+  background: #2f3832;
+  transform: translateY(-1px);
+}
+
+.vista-orb {
+  background: #141614;
+  border: 1px solid rgba(163, 230, 53, 0.35);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+}
+
+.vista-btn-primary {
+  background: linear-gradient(180deg, #252b27 0%, #181d1a 100%);
+  border: 1px solid #181d1a;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(20, 30, 24, 0.14);
+  transition: background 150ms cubic-bezier(0.16, 1, 0.3, 1), transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.vista-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #323a35 0%, #222925 100%);
+}
+
+.vista-btn-primary:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+.vista-btn-lime {
+  background: linear-gradient(135deg, #9be043 0%, #83c92b 100%);
+  border: 1px solid #75b920;
+  color: #16210c;
+  box-shadow: 0 4px 12px rgba(131, 201, 43, 0.25);
+  transition: background 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.vista-btn-lime:hover:not(:disabled) {
+  background: linear-gradient(135deg, #a7ea52 0%, #8ed535 100%);
+}
+
+.vista-btn-secondary {
+  background: #ffffff;
+  border: 1px solid #d7e1d9;
+  color: #1e2420;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.vista-btn-secondary:hover:not(:disabled) {
+  background: #f1f6f2;
+  border-color: #c2d1c5;
+}
+
+.vista-btn-danger {
+  background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
+  border: 1px solid #b91c1c;
+  color: #ffffff;
+}
+
+.vista-btn-emerald {
+  background: linear-gradient(135deg, #16a34a 0%, #15803d 100%);
+  border: 1px solid #15803d;
+  color: #ffffff;
+}
+
+.vista-chrome-btn {
+  background: #ffffff;
+  border: 1px solid #dce5de;
+  color: #1e2420;
+}
+
+.vista-chrome-btn:hover {
+  background: #eff5f0;
+}
+
+.vista-input {
+  background: #ffffff;
+  border: 1px solid #d4dfd6;
+  color: #18201b;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.vista-input::placeholder {
+  color: #849389;
+}
+
+.vista-input:focus {
+  outline: none;
+  border-color: #65a30d;
+  box-shadow: 0 0 0 3px rgba(132, 204, 22, 0.22);
+}
+
+.vista-input option {
+  background-color: #ffffff;
+  color: #18201b;
+}
+
+/* Clean White Print Paper Preview (Letterhead & QR Cards) */
+.print-paper-preview {
+  background-color: #ffffff;
+  color: #0f172a;
+}
+
+/* Animated Login Cartoon Mascot Keyframes */
+@keyframes mascotFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-7px); }
+}
+
+@keyframes mascotShadow {
+  0%, 100% { transform: scaleX(1); opacity: 0.22; }
+  50% { transform: scaleX(0.86); opacity: 0.14; }
+}
+
+@keyframes mascotWave {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-16deg); }
+  50% { transform: rotate(8deg); }
+  75% { transform: rotate(-12deg); }
+}
+
+@keyframes mascotBlink {
+  0%, 44%, 48%, 100% { transform: scaleY(1); }
+  46% { transform: scaleY(0.08); }
+}
+
+@keyframes mascotLeafSway {
+  0%, 100% { transform: rotate(-5deg); }
+  50% { transform: rotate(7deg); }
+}
+
+@keyframes mascotSparkle {
+  0%, 100% { transform: scale(0.85) rotate(0deg); opacity: 0.65; }
+  50% { transform: scale(1.18) rotate(12deg); opacity: 1; }
+}
+
+.mascot-float {
+  animation: mascotFloat 3.4s ease-in-out infinite;
+}
+
+.mascot-shadow {
+  transform-origin: center;
+  animation: mascotShadow 3.4s ease-in-out infinite;
+}
+
+.mascot-wave {
+  transform-origin: 158px 142px;
+  animation: mascotWave 2.4s ease-in-out infinite;
+}
+
+.mascot-blink {
+  transform-origin: center;
+  transform-box: fill-box;
+  animation: mascotBlink 4.6s ease-in-out infinite;
+}
+
+.mascot-leaf {
+  transform-origin: 110px 44px;
+  animation: mascotLeafSway 2.8s ease-in-out infinite;
+}
+
+.mascot-sparkle {
+  transform-origin: center;
+  transform-box: fill-box;
+  animation: mascotSparkle 2.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mascot-float,
+  .mascot-shadow,
+  .mascot-wave,
+  .mascot-blink,
+  .mascot-leaf,
+  .mascot-sparkle {
+    animation: none;
+  }
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(24, 32, 27, 0.04);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(24, 32, 27, 0.18);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(24, 32, 27, 0.3);
+}
+
+/* Print-Specific Clean Output for Official School Exam Papers, Leger & Grade Sheets */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  @page landscape-sheet {
+    size: A4 landscape;
+    margin: 10mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body.print-landscape-active .print-only-sheet {
+    page: landscape-sheet;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-sheet {
+    display: block !important;
+    box-shadow: none !important;
+    border: none !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+}
